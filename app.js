@@ -1134,10 +1134,14 @@
     if (!isFinite(used) || used < 0) used = 0;
     return { total, used };
   }
-  function volumeText(vol) {
+  // 进度文本跟着计量走：100g/ml 的按 ml，每份的按份。
+  function volumeText(vol, item) {
+    if (item && item.basis === 'per_serving') {
+      return `📦 ${round1(vol.used)} / ${round1(vol.total)} 份`;
+    }
     return `🥛 ${round1(vol.used)} / ${round1(vol.total)} ml`;
   }
-  function buildVolumeProgress(vol) {
+  function buildVolumeProgress(vol, item) {
     const wrap = document.createElement('div');
     wrap.className = 'vol-track';
     const bar = document.createElement('div');
@@ -1148,15 +1152,19 @@
     bar.appendChild(fill);
     const text = document.createElement('div');
     text.className = 'vol-text';
-    text.textContent = volumeText(vol);
+    text.textContent = volumeText(vol, item);
     wrap.appendChild(bar);
     wrap.appendChild(text);
     return wrap;
   }
-  // 容量追踪只对「每 100g/ml」计量的条目有意义（每份的没有 ml 概念），
-  // 计量方式选每份时把输入框藏掉。
+  // 余量追踪两种计量都支持，同一对列（volume_total_ml / volume_used_ml）
+  // 在「每份」条目上按份解释。这里只按计量方式切换字段文案。
   function updateVolumeFieldVisibility() {
-    $('#f_volume_label').classList.toggle('hidden', $('#f_basis').value !== 'per_100g');
+    const perServing = $('#f_basis').value === 'per_serving';
+    $('#f_volume_title').textContent = perServing ? '余量追踪' : '容量追踪';
+    $('#f_volume_hint').textContent = perServing
+      ? '（选填：一包总份数，如 10 片装面包填 10，吃完自动归零）'
+      : '（选填：一瓶总量 ml/g，如 2L 牛奶填 2000，喝完自动归零）';
   }
   function renderFridge() {
     persistSnapshot();
@@ -1184,7 +1192,7 @@
       left.appendChild(name);
       left.appendChild(detail);
       const vol = volumeInfo(item);
-      if (vol) left.appendChild(buildVolumeProgress(vol));
+      if (vol) left.appendChild(buildVolumeProgress(vol, item));
 
       const actions = document.createElement('div');
       actions.className = 'actions';
@@ -1192,7 +1200,7 @@
         const resetBtn = document.createElement('button');
         resetBtn.className = 'edit';
         resetBtn.textContent = '↺';
-        resetBtn.title = '进度归零（换新一瓶）';
+        resetBtn.title = item.basis === 'per_serving' ? '进度归零（换新一包）' : '进度归零（换新一瓶）';
         resetBtn.addEventListener('click', async () => {
           const updated = await updateFridgeItem(item.id, { volume_used_ml: 0 });
           if (updated) renderFridge();
@@ -1723,9 +1731,9 @@
       detail = `${round1(amount)}g × ${round1(item.kcal)} 大卡/100g · 来自冰箱`;
     }
     const payload = { name: item.name, calories: round1(kcal), mode: 'quantity', detail };
-    // 开启了容量追踪的条目：把本次的 ml/g 量和条目 id 记在 entry 上，
-    // 之后删除这条今日记录时能把进度退回去。
-    const vol = item.basis === 'per_100g' ? volumeInfo(item) : null;
+    // 开启了余量追踪的条目：把本次的量（100g/ml 条目是 ml/g，每份条目是份数）
+    // 和条目 id 记在 entry 上，之后删除这条今日记录时能把进度退回去。
+    const vol = volumeInfo(item);
     if (vol) {
       payload.fridge_item_id = item.id;
       payload.amount_ml = round1(amount);
@@ -1744,9 +1752,12 @@
         if (updated) {
           renderFridge();
           const nv = volumeInfo(updated);
+          const perServing = item.basis === 'per_serving';
+          const doneText = perServing ? '📦 这包吃完啦' : '🥛 这瓶喝完啦';
+          const nextText = perServing ? '新一包' : '新一瓶';
           volNote = finished
-            ? `🥛 这瓶喝完啦，进度已归零${nv && nv.used > 0 ? `（新一瓶 ${volumeText(nv)}）` : ''}`
-            : `进度 ${volumeText(nv)}`;
+            ? `${doneText}，进度已归零${nv && nv.used > 0 ? `（${nextText} ${volumeText(nv, updated)}）` : ''}`
+            : `进度 ${volumeText(nv, updated)}`;
         }
       }
       $('#q_fridge_amount').value = '';
@@ -1781,7 +1792,7 @@
     let text = `${item.name}：${fridgeKcalLabel(item)}`;
     if (item.expiry_date) text += ` · 过期 ${item.expiry_date}`;
     const vol = volumeInfo(item);
-    if (vol) text += ` · ${volumeText(vol)}`;
+    if (vol) text += ` · ${volumeText(vol, item)}`;
     info.textContent = text;
     info.classList.add('has-pick');
     // 单位跟着计量走，不用选：「每份」按份，「100g/ml」统一按克。
@@ -1825,17 +1836,19 @@
     if (!name) { alert('请输入食物名称'); return; }
     if (!isFinite(rawKcal) || rawKcal <= 0) { alert('请输入有效的热量值'); return; }
     const kcal = round1(unit === 'kj' ? rawKcal * KJ_TO_KCAL : rawKcal);
-    // 容量追踪：只在 per_100g 计量下生效；留空/无效 = 不追踪，顺手把已喝量归零，
-    // 免得之后重新开启时冒出上一瓶的旧进度。
+    // 余量追踪：100g/ml 条目填一瓶总量（ml/g），每份条目填一包总份数；
+    // 留空/无效 = 不追踪，顺手把已用量归零，免得之后重新开启时冒出上一瓶/包的旧进度。
     const rawVol = parseFloat($('#f_volume').value);
-    const volumeTotal = (basis === 'per_100g' && isFinite(rawVol) && rawVol > 0) ? round1(rawVol) : null;
+    const volumeTotal = (isFinite(rawVol) && rawVol > 0) ? round1(rawVol) : null;
     const btn = $('#addFridgeBtn');
     btn.disabled = true; const old = btn.textContent;
     btn.textContent = editingFridgeId ? '保存中…' : '添加中…';
     let ok = null;
     if (editingFridgeId) {
       const patch = { name, kcal, basis, expiry_date: expiry, volume_total_ml: volumeTotal };
-      if (volumeTotal == null) patch.volume_used_ml = 0;
+      // 关掉追踪，或者计量方式变了（ml 和份互换，旧的已用量单位对不上），进度归零。
+      const orig = fridgeItems.find(it => it.id === editingFridgeId);
+      if (volumeTotal == null || (orig && orig.basis !== basis)) patch.volume_used_ml = 0;
       ok = await updateFridgeItem(editingFridgeId, patch);
     } else {
       ok = await addFridgeItem({ name, kcal, basis, expiry_date: expiry, volume_total_ml: volumeTotal });
