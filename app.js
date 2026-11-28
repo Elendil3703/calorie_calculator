@@ -1134,12 +1134,12 @@
     if (!isFinite(used) || used < 0) used = 0;
     return { total, used };
   }
-  // 进度文本跟着计量走：100g/ml 的按 ml，每份的按份。
+  // 进度文本跟着计量走：100g/ml 的按克（和摄入量单位一致），每份的按份。
   function volumeText(vol, item) {
     if (item && item.basis === 'per_serving') {
       return `📦 ${round1(vol.used)} / ${round1(vol.total)} 份`;
     }
-    return `🥛 ${round1(vol.used)} / ${round1(vol.total)} ml`;
+    return `🥛 ${round1(vol.used)} / ${round1(vol.total)} g`;
   }
   function buildVolumeProgress(vol, item) {
     const wrap = document.createElement('div');
@@ -1161,10 +1161,10 @@
   // 在「每份」条目上按份解释。这里只按计量方式切换字段文案。
   function updateVolumeFieldVisibility() {
     const perServing = $('#f_basis').value === 'per_serving';
-    $('#f_volume_title').textContent = perServing ? '余量追踪' : '容量追踪';
+    $('#f_volume_title').textContent = perServing ? '余量追踪' : '总量追踪';
     $('#f_volume_hint').textContent = perServing
       ? '（选填：一包总份数，如 10 片装面包填 10，吃完自动归零）'
-      : '（选填：一瓶总量 ml/g，如 2L 牛奶填 2000，喝完自动归零）';
+      : '（选填：一瓶总量，单位克，如 2L 牛奶填 2000，吃完自动归零）';
   }
   function renderFridge() {
     persistSnapshot();
@@ -1731,7 +1731,7 @@
       detail = `${round1(amount)}g × ${round1(item.kcal)} 大卡/100g · 来自冰箱`;
     }
     const payload = { name: item.name, calories: round1(kcal), mode: 'quantity', detail };
-    // 开启了余量追踪的条目：把本次的量（100g/ml 条目是 ml/g，每份条目是份数）
+    // 开启了余量追踪的条目：把本次的量（100g/ml 条目是克，每份条目是份数）
     // 和条目 id 记在 entry 上，之后删除这条今日记录时能把进度退回去。
     const vol = volumeInfo(item);
     if (vol) {
@@ -1836,7 +1836,7 @@
     if (!name) { alert('请输入食物名称'); return; }
     if (!isFinite(rawKcal) || rawKcal <= 0) { alert('请输入有效的热量值'); return; }
     const kcal = round1(unit === 'kj' ? rawKcal * KJ_TO_KCAL : rawKcal);
-    // 余量追踪：100g/ml 条目填一瓶总量（ml/g），每份条目填一包总份数；
+    // 余量追踪：100g/ml 条目填一瓶总量（克），每份条目填一包总份数；
     // 留空/无效 = 不追踪，顺手把已用量归零，免得之后重新开启时冒出上一瓶/包的旧进度。
     const rawVol = parseFloat($('#f_volume').value);
     const volumeTotal = (isFinite(rawVol) && rawVol > 0) ? round1(rawVol) : null;
