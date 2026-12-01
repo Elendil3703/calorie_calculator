@@ -82,6 +82,9 @@
   // 内存值是不是今天的：是就保留别动，不是（刚刷新/跨午夜）才回落默认。
   let exerciseLoadedDate = null;
   let fridgeItems = [];
+  // 冰箱食物在历史记录里被吃过几次：name → { n, last }，loadAll 时从历史 entries 统计。
+  // 今天的记录不在这里，排序时再从 todayEntries 实时加上。
+  let fridgeUseHistory = {};
   // null = 添加模式；非 null = 正在编辑那一项 id
   let editingFridgeId = null;
   // 启动兜底定时器：12s 内 init 没走到稳定态就 hardReset。提到模块作用域，
@@ -759,7 +762,8 @@
     // ---- 第二波 ----
     const [hist, hex, hdf, hcd, fridge] = await Promise.all([
       required(q(
-        sb.from('entries').select('date, calories').gte('date', startStr).lt('date', today),
+        // name/detail 用来统计冰箱食物的使用次数（首页胶囊按常用排序），不多发请求。
+        sb.from('entries').select('date, calories, name, detail').gte('date', startStr).lt('date', today),
         'loadAll/history'
       )),
       // 历史 daily_exercise / daily_deficit 快照、放纵日：表可能还没建好（新 schema），
@@ -799,8 +803,10 @@
     todayEntries = entries || [];
 
     historyData = {};
+    fridgeUseHistory = {};
     for (const row of (hist || [])) {
       historyData[row.date] = (historyData[row.date] || 0) + Number(row.calories);
+      countFridgeUse(fridgeUseHistory, row);
     }
     historyExercise = {};
     for (const row of (hex || [])) historyExercise[row.date] = Number(row.kcal);
@@ -1349,6 +1355,24 @@
   }
   // 「从冰箱选择」用一排可横滑的胶囊代替下拉框。#q_fridge_item 这个 <select>
   // 仍然是唯一的数据源（视觉隐藏），胶囊只负责改它的值并派发 change。
+  // 从冰箱添加的记录 detail 都以「来自冰箱」结尾，按食物名累计次数和最近一次日期。
+  function countFridgeUse(acc, row) {
+    if (!row || !row.name || !/来自冰箱$/.test(row.detail || '')) return;
+    const u = acc[row.name] || (acc[row.name] = { n: 0, last: '' });
+    u.n++;
+    if ((row.date || '') > u.last) u.last = row.date || '';
+  }
+  // 首页胶囊的顺序：最常吃的在前；次数一样看最近一次；都没吃过的保持冰箱里的原顺序。
+  function fridgeItemsByUse() {
+    const use = {};
+    for (const k in fridgeUseHistory) use[k] = { n: fridgeUseHistory[k].n, last: fridgeUseHistory[k].last };
+    const today = currentDate || todayStr();
+    for (const e of todayEntries) countFridgeUse(use, { name: e.name, detail: e.detail, date: today });
+    return fridgeItems
+      .map((item, i) => ({ item, i, u: use[item.name] || { n: 0, last: '' } }))
+      .sort((a, b) => (b.u.n - a.u.n) || (b.u.last > a.u.last ? 1 : b.u.last < a.u.last ? -1 : 0) || (a.i - b.i))
+      .map(x => x.item);
+  }
   function renderFridgeChips() {
     const wrap = $('#q_fridge_chips');
     if (!wrap) return;
@@ -1360,7 +1384,7 @@
       wrap.appendChild(p);
       return;
     }
-    for (const item of fridgeItems) {
+    for (const item of fridgeItemsByUse()) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'chip';
