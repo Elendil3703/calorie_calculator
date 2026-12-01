@@ -460,6 +460,14 @@ main {
 }
 .form-group.flat { background: none; border-radius: 0; margin: 0; overflow: visible; }
 .sheet .form-group { --group-bg: var(--card); }
+/* 冰箱弹层里的 AI 估算：输入框和结果卡片跟表单分组用同一个底色 */
+.sheet .compose, .sheet .ai-result { --group-bg: var(--card); }
+/* 深色模式下弹层底色和 --card 一样，分组要再亮一档才看得出来。
+   必须写在上面两条之后：文件开头深色块里那条同优先级规则会被它们盖掉。 */
+@media (prefers-color-scheme: dark) {
+  .sheet .form-group, .sheet .compose, .sheet .ai-result { --group-bg: #2c2c2e; }
+}
+.sheet .ai-foot { margin: 0 16px; }
 .field {
   position: relative;
   display: flex;

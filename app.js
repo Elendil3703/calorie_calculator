@@ -72,9 +72,8 @@
   let inputMode = 'fridge';
   let midnightTimer = null;
   let currentDate = null;
-  let aiEstimate = null;
-  // AI 估算待发送的图片，元素 { dataUrl }（data:image/...;base64,...）。
-  let aiImages = [];
+  // 冰箱弹层新建时用哪种方式：'direct' 手填 / 'ai' AI 估算。本次打开期间记住上次选的。
+  let fridgeMode = 'direct';
   let exerciseSaveTimer = null;
   // 防抖窗口里待写的运动量 {date, value}；记下编辑时的日期，别用切换后的 currentDate。
   let pendingExerciseSave = null;
@@ -1939,10 +1938,31 @@
     // 单位跟着计量走，不用选：「每份」按份，「100g/ml」统一按克。
     unitEl.textContent = item.basis === 'per_serving' ? '份' : '克';
   }
+  // 冰箱弹层「直接添加 / AI 估算」切换。编辑已有食物时只有直接添加，分段整个藏起来。
+  function setFridgeMode(mode) {
+    fridgeMode = mode === 'ai' ? 'ai' : 'direct';
+    const ai = fridgeMode === 'ai' && !editingFridgeId;
+    $('#fridgeModeSeg').classList.toggle('hidden', !!editingFridgeId);
+    $$('#fridgeModeSeg .seg').forEach((b, i) => {
+      const on = b.dataset.fmode === (ai ? 'ai' : 'direct');
+      b.classList.toggle('active', on);
+      if (on) $('#fridgeModeSeg').style.setProperty('--i', i);
+    });
+    $('#fridgeDirect').classList.toggle('hidden', ai);
+    $('#fridgeAi').classList.toggle('hidden', !ai);
+    syncFridgeAddBtn();
+  }
+  // 右上角「添加」：AI 模式下要先有估算结果才能点。
+  function syncFridgeAddBtn() {
+    const ai = fridgeMode === 'ai' && !editingFridgeId;
+    $('#addFridgeBtn').disabled = ai && !fridgeAi.estimate;
+  }
   function resetFridgeForm() {
     editingFridgeId = null;
     $('#fridgeFormTitle').textContent = '添加到冰箱';
     $('#addFridgeBtn').textContent = '添加';
+    clearAiPanel(fridgeAi);
+    setFridgeMode(fridgeMode);
     $('#f_name').value = '';
     $('#f_kcal').value = '';
     $('#f_unit').value = 'kj';
@@ -1957,6 +1977,7 @@
     editingFridgeId = item.id;
     $('#fridgeFormTitle').textContent = '编辑食物';
     $('#addFridgeBtn').textContent = '保存';
+    setFridgeMode(fridgeMode); // editingFridgeId 已设：只显示直接添加，分段藏起来
     openSheet('#fridgeSheet');
     $('#f_name').value = item.name;
     // 入库一律是 kcal，所以编辑回填时单位也固定 kcal——避免回填 kJ 时再换一次算。
@@ -1990,6 +2011,7 @@
     closeSheet('#fridgeSheet');
   }
   async function handleAddOrSaveFridge() {
+    if (fridgeMode === 'ai' && !editingFridgeId) { await handleAddFridgeAi(); return; }
     const name = $('#f_name').value.trim();
     const rawKcal = parseFloat($('#f_kcal').value);
     const unit = $('#f_unit').value;
@@ -2028,35 +2050,65 @@
     if (editingFridgeId === item.id) closeFridgeSheet();
     renderFridge();
   }
-  // 只清掉上一次估算结果（结果区/推理/添加按钮），不动图片和报错。
-  function invalidateAiEstimate() {
-    aiEstimate = null;
-    $('#ai_result').classList.add('hidden');
-    $('#ai_items').innerHTML = '';
-    $('#ai_total').classList.add('hidden');
-    $('#ai_reasoning').classList.add('hidden');
-    $('#ai_reasoning_text').textContent = '';
-    $('#addAiBtn').classList.add('hidden');
+  // ---------- AI 估算面板 ----------
+  // 首页「AI 估算」和冰箱弹层里的「AI 估算」是同一套界面和逻辑，各自一份状态。
+  // 元素按 id 取：首页沿用原来的 id，冰箱那份用 fa_ / fa 前缀。
+  // onChange(panel) 在「有没有可添加的估算结果」变化时调用（冰箱用它控制右上角「添加」）。
+  function makeAiPanel(ids, onChange) {
+    const el = {};
+    for (const k in ids) el[k] = ids[k] ? $('#' + ids[k]) : null;
+    return { el, estimate: null, images: [], onChange: onChange || null };
   }
-  function resetAiPanel() {
-    invalidateAiEstimate();
-    $('#ai_error').classList.add('hidden');
-    $('#ai_error').textContent = '';
+  const homeAi = makeAiPanel({
+    description: 'ai_description', pick: 'aiPickImageBtn', paste: 'aiPasteImageBtn', file: 'ai_image_file',
+    thumbs: 'ai_thumbs', estimateBtn: 'estimateBtn', error: 'ai_error', result: 'ai_result', items: 'ai_items',
+    total: 'ai_total', kcal: 'ai_kcal', reasoning: 'ai_reasoning', model: 'ai_model',
+    reasoningText: 'ai_reasoning_text', addBtn: 'addAiBtn',
+  });
+  const fridgeAi = makeAiPanel({
+    description: 'fa_description', pick: 'faPickImageBtn', paste: 'faPasteImageBtn', file: 'fa_image_file',
+    thumbs: 'fa_thumbs', estimateBtn: 'faEstimateBtn', error: 'fa_error', result: 'fa_result', items: 'fa_items',
+    total: 'fa_total', kcal: 'fa_kcal', reasoning: 'fa_reasoning', model: 'fa_model',
+    reasoningText: 'fa_reasoning_text', addBtn: null,
+  }, () => syncFridgeAddBtn());
+  function aiChanged(p) { if (p.onChange) p.onChange(p); }
+  // 只清掉上一次估算结果（结果区/推理/添加按钮），不动图片和报错。
+  function invalidateAiEstimate(p) {
+    p.estimate = null;
+    p.el.result.classList.add('hidden');
+    p.el.items.innerHTML = '';
+    p.el.total.classList.add('hidden');
+    p.el.reasoning.classList.add('hidden');
+    p.el.reasoningText.textContent = '';
+    if (p.el.addBtn) p.el.addBtn.classList.add('hidden');
+    aiChanged(p);
+  }
+  function resetAiPanel(p) {
+    invalidateAiEstimate(p);
+    p.el.error.classList.add('hidden');
+    p.el.error.textContent = '';
+  }
+  // 连描述和图片一起清空（添加成功后、关掉冰箱弹层时）。
+  function clearAiPanel(p) {
+    p.el.description.value = '';
+    p.images = [];
+    renderAiThumbs(p);
+    resetAiPanel(p);
   }
   // 估算结果旁边展示「用了哪个模型 + 它是怎么算的」。
-  function renderAiReasoning(model, text) {
-    const box = $('#ai_reasoning');
+  function renderAiReasoning(p, model, text) {
+    const box = p.el.reasoning;
     if (!text) { box.classList.add('hidden'); return; }
-    $('#ai_model').textContent = model || '未知模型';
-    $('#ai_reasoning_text').textContent = text;
+    p.el.model.textContent = model || '未知模型';
+    p.el.reasoningText.textContent = text;
     box.classList.remove('hidden');
   }
   // ---------- AI 图片输入 ----------
   const MAX_AI_IMAGES = 4;
-  function renderAiThumbs() {
-    const wrap = $('#ai_thumbs');
+  function renderAiThumbs(p) {
+    const wrap = p.el.thumbs;
     wrap.innerHTML = '';
-    aiImages.forEach((img, idx) => {
+    p.images.forEach((img, idx) => {
       const thumb = document.createElement('div');
       thumb.className = 'ai-thumb';
       const im = document.createElement('img');
@@ -2068,9 +2120,9 @@
       rm.textContent = '×';
       rm.setAttribute('aria-label', '移除图片');
       rm.addEventListener('click', () => {
-        aiImages.splice(idx, 1);
-        renderAiThumbs();
-        invalidateAiEstimate();
+        p.images.splice(idx, 1);
+        renderAiThumbs(p);
+        invalidateAiEstimate(p);
       });
       thumb.appendChild(im);
       thumb.appendChild(rm);
@@ -2085,26 +2137,26 @@
       reader.readAsDataURL(file);
     });
   }
-  async function addAiImageFiles(files) {
+  async function addAiImageFiles(p, files) {
     const imgs = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/'));
     if (imgs.length === 0) return;
     let hitLimit = false;
     for (const f of imgs) {
-      if (aiImages.length >= MAX_AI_IMAGES) { hitLimit = true; break; }
+      if (p.images.length >= MAX_AI_IMAGES) { hitLimit = true; break; }
       try {
         const dataUrl = await fileToDataUrl(f);
-        aiImages.push({ dataUrl });
+        p.images.push({ dataUrl });
       } catch (e) {
-        showAiError('图片读取失败：' + (e.message || e));
+        showAiError(p, '图片读取失败：' + (e.message || e));
       }
     }
-    renderAiThumbs();
-    invalidateAiEstimate();
-    if (hitLimit) showAiError(`最多添加 ${MAX_AI_IMAGES} 张图片`);
+    renderAiThumbs(p);
+    invalidateAiEstimate(p);
+    if (hitLimit) showAiError(p, `最多添加 ${MAX_AI_IMAGES} 张图片`);
   }
-  async function handleAiPasteImageBtn() {
+  async function handleAiPasteImageBtn(p) {
     if (!navigator.clipboard || !navigator.clipboard.read) {
-      showAiError('当前浏览器不支持读取剪贴板，请直接用 Ctrl/⌘+V 粘贴');
+      showAiError(p, '当前浏览器不支持读取剪贴板，请直接用 Ctrl/⌘+V 粘贴');
       return;
     }
     try {
@@ -2117,14 +2169,19 @@
           files.push(new File([blob], 'clipboard', { type }));
         }
       }
-      if (files.length === 0) { showAiError('剪贴板里没有图片'); return; }
-      addAiImageFiles(files);
+      if (files.length === 0) { showAiError(p, '剪贴板里没有图片'); return; }
+      addAiImageFiles(p, files);
     } catch (e) {
-      showAiError('读取剪贴板失败：' + (e.message || e) + '（可改用 Ctrl/⌘+V）');
+      showAiError(p, '读取剪贴板失败：' + (e.message || e) + '（可改用 Ctrl/⌘+V）');
     }
   }
+  // Ctrl/⌘+V 粘贴图片：冰箱弹层开着且在 AI 模式就给冰箱那份，否则首页在 AI 模式时给首页。
   function handleAiPaste(e) {
-    if (inputMode !== 'ai') return;
+    const sheetOpen = !$('#fridgeSheet').classList.contains('hidden');
+    let p = null;
+    if (sheetOpen) { if (fridgeMode === 'ai' && !editingFridgeId) p = fridgeAi; }
+    else if (inputMode === 'ai') p = homeAi;
+    if (!p) return;
     const clip = e.clipboardData;
     if (!clip || !clip.items) return;
     const files = [];
@@ -2134,10 +2191,10 @@
         if (f) files.push(f);
       }
     }
-    if (files.length) { e.preventDefault(); addAiImageFiles(files); }
+    if (files.length) { e.preventDefault(); addAiImageFiles(p, files); }
   }
-  function renderAiItems(items) {
-    const ul = $('#ai_items');
+  function renderAiItems(p, items) {
+    const ul = p.el.items;
     ul.innerHTML = '';
     for (const it of items) {
       const li = document.createElement('li');
@@ -2153,28 +2210,29 @@
     }
     // 只有一项时合计行是冗余的，藏起来；两项及以上才显示。
     const total = items.reduce((s, it) => s + Number(it.calories), 0);
-    $('#ai_kcal').textContent = round1(total);
-    $('#ai_total').classList.toggle('hidden', items.length < 2);
+    p.el.kcal.textContent = round1(total);
+    p.el.total.classList.toggle('hidden', items.length < 2);
   }
-  function showAiError(msg) {
-    aiEstimate = null;
-    $('#ai_result').classList.add('hidden');
-    $('#addAiBtn').classList.add('hidden');
-    const el = $('#ai_error');
+  function showAiError(p, msg) {
+    p.estimate = null;
+    p.el.result.classList.add('hidden');
+    if (p.el.addBtn) p.el.addBtn.classList.add('hidden');
+    const el = p.el.error;
     el.textContent = msg;
     el.classList.remove('hidden');
+    aiChanged(p);
   }
-  async function handleEstimateAi() {
-    const description = $('#ai_description').value.trim();
-    if (!description && aiImages.length === 0) { showAiError('请输入食物描述或添加图片'); return; }
-    const btn = $('#estimateBtn');
+  async function handleEstimateAi(p) {
+    const description = p.el.description.value.trim();
+    if (!description && p.images.length === 0) { showAiError(p, '请输入食物描述或添加图片'); return; }
+    const btn = p.el.estimateBtn;
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '估算中…';
-    $('#ai_error').classList.add('hidden');
+    p.el.error.classList.add('hidden');
     try {
       const { data, error } = await sb.functions.invoke('estimate-calories', {
-        body: { description, images: aiImages.map(i => i.dataUrl) },
+        body: { description, images: p.images.map(i => i.dataUrl) },
       });
       if (error) {
         // Edge function returned non-2xx; try to read the structured error body for the detail
@@ -2190,7 +2248,7 @@
         } catch (parseErr) {
           detail = '(无法读取响应体: ' + (parseErr.message || parseErr) + ')';
         }
-        showAiError(detail ? `${msg}\n${detail}` : msg);
+        showAiError(p, detail ? `${msg}\n${detail}` : msg);
         console.error('estimate-calories failed:', msg, detail);
         return;
       }
@@ -2205,28 +2263,30 @@
         items = [{ name: data.name || description, calories: round1(data.calories) }];
       }
       if (!items || items.length === 0) {
-        showAiError('AI 返回格式异常: ' + JSON.stringify(data).slice(0, 200));
+        showAiError(p, 'AI 返回格式异常: ' + JSON.stringify(data).slice(0, 200));
         return;
       }
-      aiEstimate = { items };
-      renderAiItems(items);
-      renderAiReasoning(data && data.model, data && (data.reasoning || data.raw));
-      $('#ai_result').classList.remove('hidden');
-      $('#addAiBtn').classList.remove('hidden');
+      p.estimate = { items };
+      renderAiItems(p, items);
+      renderAiReasoning(p, data && data.model, data && (data.reasoning || data.raw));
+      p.el.result.classList.remove('hidden');
+      if (p.el.addBtn) p.el.addBtn.classList.remove('hidden');
+      aiChanged(p);
     } catch (e) {
-      showAiError('网络异常：' + (e.message || e));
+      showAiError(p, '网络异常：' + (e.message || e));
     } finally {
       btn.disabled = false;
       btn.textContent = old;
     }
   }
   async function handleAddAi() {
-    if (!aiEstimate || !aiEstimate.items || aiEstimate.items.length === 0) return;
-    const btn = $('#addAiBtn');
+    const p = homeAi;
+    if (!p.estimate || !p.estimate.items || p.estimate.items.length === 0) return;
+    const btn = p.el.addBtn;
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '添加中…';
-    const payloads = aiEstimate.items.map(it => ({
+    const payloads = p.estimate.items.map(it => ({
       name: it.name,
       calories: it.calories,
       mode: 'ai',
@@ -2236,13 +2296,48 @@
     btn.disabled = false;
     btn.textContent = old;
     if (entries && entries.length > 0) {
-      $('#ai_description').value = '';
-      aiImages = [];
-      renderAiThumbs();
-      resetAiPanel();
-      $('#ai_description').focus();
+      clearAiPanel(p);
+      p.el.description.focus();
       renderToday();
       showLastEntriesToast(entries);
+    }
+  }
+  // 冰箱弹层的 AI 模式：估算出的每一项按「每份」存进冰箱，热量就是估算值。
+  // 计量、余量、过期日之后可以在编辑里改。
+  async function handleAddFridgeAi() {
+    const p = fridgeAi;
+    if (!p.estimate || !p.estimate.items || p.estimate.items.length === 0) {
+      toast('先点「估算」');
+      return;
+    }
+    const btn = $('#addFridgeBtn');
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '添加中…';
+    const added = [];
+    for (const it of p.estimate.items) {
+      const row = await addFridgeItem({
+        name: it.name, kcal: round1(it.calories), basis: 'per_serving',
+        expiry_date: null, volume_total_ml: null,
+      });
+      if (!row) break; // addFridgeItem 已经提示过错误；已成功的那几项保留
+      added.push(row);
+    }
+    btn.disabled = false;
+    btn.textContent = old;
+    if (added.length === 0) { syncFridgeAddBtn(); return; }
+    renderFridge();
+    if (added.length === p.estimate.items.length) {
+      closeFridgeSheet();
+      const title = added.length === 1 ? added[0].name : `${added.length} 项食物`;
+      showToast(`<div class="toast-icon">${iconHtml('check')}</div>`
+        + `<div class="toast-body"><div class="toast-row"><b>${escapeHtml(title)}</b></div>`
+        + `<div class="toast-row sub"><span>已放进冰箱</span></div></div>`, '');
+    } else {
+      // 只存进去一部分：把已存的从结果里去掉，剩下的留着可以再点「添加」重试。
+      p.estimate.items = p.estimate.items.slice(added.length);
+      renderAiItems(p, p.estimate.items);
+      syncFridgeAddBtn();
     }
   }
 
@@ -2482,21 +2577,26 @@
       if (e.target === $('#fridgeSheet')) closeFridgeSheet();
     });
     $('#f_basis').addEventListener('change', updateVolumeFieldVisibility);
-    $('#estimateBtn').addEventListener('click', handleEstimateAi);
+    for (const p of [homeAi, fridgeAi]) {
+      p.el.estimateBtn.addEventListener('click', () => handleEstimateAi(p));
+      p.el.description.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); handleEstimateAi(p); }
+      });
+      p.el.description.addEventListener('input', () => {
+        // 描述变了就清掉旧估算，避免误添加
+        if (p.estimate) resetAiPanel(p);
+      });
+      p.el.pick.addEventListener('click', () => p.el.file.click());
+      p.el.file.addEventListener('change', (e) => {
+        addAiImageFiles(p, e.target.files);
+        e.target.value = '';
+      });
+      p.el.paste.addEventListener('click', () => handleAiPasteImageBtn(p));
+    }
     $('#addAiBtn').addEventListener('click', handleAddAi);
-    $('#ai_description').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); handleEstimateAi(); }
+    $$('#fridgeModeSeg .seg').forEach(b => {
+      b.addEventListener('click', () => setFridgeMode(b.dataset.fmode));
     });
-    $('#ai_description').addEventListener('input', () => {
-      // 描述变了就清掉旧估算，避免误添加
-      if (aiEstimate) resetAiPanel();
-    });
-    $('#aiPickImageBtn').addEventListener('click', () => $('#ai_image_file').click());
-    $('#ai_image_file').addEventListener('change', (e) => {
-      addAiImageFiles(e.target.files);
-      e.target.value = '';
-    });
-    $('#aiPasteImageBtn').addEventListener('click', handleAiPasteImageBtn);
     // 在 AI 模式下，Ctrl/⌘+V 直接把剪贴板里的图片塞进来
     document.addEventListener('paste', handleAiPaste);
     const bdEx = $('#bdExerciseInput');
