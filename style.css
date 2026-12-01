@@ -1235,6 +1235,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   color: var(--label);
 }
 .tab .icon { font-size: 24px; stroke-width: 1.9; }
+/* 拖动中：滑块跟手（不做过渡）、略微放大；手指下面那格先变色，原来那格恢复普通色 */
+.segmented { touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tabbar { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tabbar.dragging::before { transition: none; transform: translateX(calc(var(--ti) * 100%)) scale(1.08); }
+.segmented.dragging::before { transition: none; transform: translateX(calc(var(--i) * 100%)) scale(1.05); }
+.tabbar.dragging .tab:active, .segmented.dragging .seg:active { transform: none; }
+.tabbar.dragging .tab.active:not(.drag-over) { color: var(--label); }
+.tabbar.dragging .tab.drag-over { color: var(--tint); }
+.segmented.dragging .seg.active:not(.drag-over) { font-weight: 500; }
+.segmented.dragging .seg.drag-over { font-weight: 600; }
 .tab.active { color: var(--tint); }
 .tab.active .icon { stroke-width: 2.2; }
 

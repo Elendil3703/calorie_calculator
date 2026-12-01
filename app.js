@@ -2316,6 +2316,64 @@
     });
   }
 
+  // 底部标签栏和分段控件可以按住拖：滑块跟着手指走，松手落在哪一格就选哪一格（iOS 的行为）。
+  // 横向移动超过 6px 才算拖，否则照常是点击。选中仍然走按钮自己的 click，
+  // 所以切页、改 select 值等逻辑都不用重写；拖完之后浏览器补发的那次 click 要吞掉。
+  // varName 是这个控件滑块位置用的 CSS 变量（标签栏 --ti，分段控件 --i）。
+  function makeDraggable(bar, varName) {
+    const items = () => Array.from(bar.children).filter(el => el.tagName === 'BUTTON');
+    const activeIndex = () => items().findIndex(b => b.classList.contains('active'));
+    let drag = null;
+    let swallowClick = false;
+    function posAt(x) {
+      const its = items();
+      const first = its[0].getBoundingClientRect();
+      const last = its[its.length - 1].getBoundingClientRect();
+      const w = (last.right - first.left) / its.length;
+      const p = (x - first.left - w / 2) / w;
+      return Math.max(0, Math.min(its.length - 1, p));
+    }
+    function markOver(i) {
+      items().forEach((b, j) => b.classList.toggle('drag-over', j === i));
+    }
+    function end(commit) {
+      if (!drag) return;
+      const d = drag;
+      drag = null;
+      if (!d.moving) return;
+      const its = items();
+      const idx = Math.round(d.pos);
+      bar.classList.remove('dragging');
+      markOver(-1);
+      bar.getBoundingClientRect(); // 先让「去掉 dragging」生效，滑块才会从手指位置弹回格子
+      bar.style.setProperty(varName, d.from);
+      if (commit && idx !== d.from && its[idx]) its[idx].click();
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0);
+    }
+    bar.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !items().length) return;
+      drag = { id: e.pointerId, x0: e.clientX, from: Math.max(0, activeIndex()), pos: 0, moving: false };
+    });
+    bar.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag.moving) {
+        if (Math.abs(e.clientX - drag.x0) < 6) return;
+        drag.moving = true;
+        bar.classList.add('dragging');
+        try { bar.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      drag.pos = posAt(e.clientX);
+      bar.style.setProperty(varName, drag.pos);
+      markOver(Math.round(drag.pos));
+    });
+    bar.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.id) end(true); });
+    bar.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) end(false); });
+    bar.addEventListener('click', (e) => {
+      if (swallowClick && e.isTrusted) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+  }
+
   // ---------- Setup events ----------
   // 分段控件的滑块：--i 是选中项的下标，CSS 负责动画。
   function moveSegThumb(btn) {
@@ -2338,6 +2396,8 @@
   }
   function setupEvents() {
     ['f_unit', 'f_basis', 'd_unit', 'q_unit', 'q_energy_unit'].forEach(id => segSelect($('#' + id)));
+    makeDraggable($('.tabbar'), '--ti');
+    $$('.segmented').forEach(seg => makeDraggable(seg, '--i'));
     $('#loginForm').addEventListener('submit', (e) => {
       e.preventDefault();
       handleLogin();
