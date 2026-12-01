@@ -325,10 +325,54 @@
   function formatSignedKcal(v) {
     const r = round1(v);
     if (r === 0) return '0';
-    return r > 0 ? `+${r}` : `${r}`;
+    return r > 0 ? `+${fmt(r)}` : `−${fmt(-r)}`;
   }
   function $(sel) { return document.querySelector(sel); }
   function $$(sel) { return document.querySelectorAll(sel); }
+
+  // ---------- 展示用小工具 ----------
+  // 千分位 + 最多一位小数，只用于显示（输入框的值仍用 round1）。
+  const NUM_FMT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+  function fmt(n) { return NUM_FMT.format(round1(Number(n) || 0)); }
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  // 「12月1日 周一」：比 formatDateLong 少了年份，列表和弹层标题用。
+  function formatDateMid(dateStr, longWeekday) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const w = ['日', '一', '二', '三', '四', '五', '六'][dt.getDay()];
+    return `${m}月${d}日 ${longWeekday ? '星期' : '周'}${w}`;
+  }
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  // index.html 顶部 <symbol id="i-xxx"> 图标集的引用。
+  function icon(name) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '#i-' + name);
+    svg.appendChild(use);
+    return svg;
+  }
+  function iconHtml(name) {
+    return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+  // 底部浮动提示（共用 #lastEntryToast）。tone: '' | 'over' | 'error'。
+  let toastTimer = null;
+  function showToast(html, tone, ms) {
+    const el = $('#lastEntryToast');
+    if (!el) return;
+    if (toastTimer) clearTimeout(toastTimer);
+    el.className = 'toast' + (tone ? ' ' + tone : '');
+    el.innerHTML = html;
+    void el.offsetWidth; // 重新触发入场动画
+    toastTimer = setTimeout(() => {
+      el.classList.add('leaving');
+      toastTimer = setTimeout(() => { el.classList.add('hidden'); toastTimer = null; }, 280);
+    }, ms || 3200);
+  }
+  function toast(msg, tone) { showToast(escapeHtml(msg), tone || 'error', 2600); }
 
   // ---------- Auth ----------
   // 注意：不要给 createClient 传自定义 `lock`。supabase-js 2.107 起（本页固定用 2.118.0）默认就是
@@ -565,6 +609,7 @@
     $('#loginError').textContent = msg || '';
     const last = localStorage.getItem(LAST_LOGIN_KEY);
     if (last && USERS[last]) $('#loginUser').value = last;
+    syncLoginSeg();
     // init 期间按钮默认是 disabled 的「正在恢复会话…」（见 DOMContentLoaded）。
     // showLogin 说明该让用户登录了，把按钮放回可点。
     // 但要避开 handleLogin 进行中的「登录中…」——那是真正在登的状态，
@@ -575,6 +620,16 @@
       btn.textContent = '登录';
     }
     $('#loginPassword').focus();
+  }
+  // 登录页的用户分段控件只是 #loginUser 这个 <select> 的外观，值始终以 select 为准。
+  function syncLoginSeg() {
+    const v = $('#loginUser').value;
+    const btns = $$('#loginSeg .seg');
+    btns.forEach((b, i) => {
+      const on = b.dataset.user === v;
+      b.classList.toggle('active', on);
+      if (on) $('#loginSeg').style.setProperty('--i', i);
+    });
   }
   function hideLogin() {
     hideInitOverlay();
@@ -977,8 +1032,9 @@
   }
   function renderHeader() {
     $('#currentUserBadge').textContent = userName || '--';
-    $('#settingsUserName').textContent = userName
-      ? `${userName} · ${session && session.user ? session.user.email : ''}`
+    const email = session && session.user ? session.user.email : '';
+    $('#settingsUserName').innerHTML = userName
+      ? `<span class="account-name">${escapeHtml(userName)}</span><span class="account-email">${escapeHtml(email)}</span>`
       : '--';
   }
   function updateCheatButton() {
@@ -986,7 +1042,7 @@
     if (!btn) return;
     const on = cheatDays.has(currentDate || todayStr());
     btn.classList.toggle('active', on);
-    btn.textContent = on ? '🍰 今天是放纵日（点击取消）' : '🍰 标记为放纵日';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
   async function handleToggleCheat() {
     if (!requireSession()) return;
@@ -1030,25 +1086,30 @@
     const el = $('#goalBanner');
     if (!el) return;
     const anchorWeight = weightCurrent != null ? weightCurrent : (profile ? profile.weight : null);
+    el.classList.remove('empty', 'done');
     if (anchorWeight == null || weightTarget == null) {
-      el.classList.add('zero');
-      el.innerHTML = '🎯 在「设置」里填写当前体重和目标体重，这里会显示距离目标还需的热量缺口';
+      // 没设目标：整张卡是个入口，点了去设置页（事件在 setupEvents 里）。
+      el.classList.add('empty');
+      el.innerHTML = `${iconHtml('target')}<span>设定目标体重</span><svg class="icon chev" aria-hidden="true"><use href="#i-chevron"/></svg>`;
     } else {
+      const totalKcal = (anchorWeight - weightTarget) * KCAL_PER_KG;
       const cum = weightSetDate ? cumulativeDeficitSince(weightSetDate) : 0;
-      const gapKcal = (anchorWeight - weightTarget) * KCAL_PER_KG - cum;
+      const gapKcal = totalKcal - cum;
       if (gapKcal <= 0) {
-        el.classList.add('zero');
-        el.innerHTML = `🎉 预计已达到目标体重 <b>${round1(weightTarget)}</b> kg，继续保持！`;
+        el.classList.add('done');
+        el.innerHTML = `<div class="goal-head">${iconHtml('target')}<span>已达到目标体重 ${round1(weightTarget)} kg</span></div>`;
       } else {
-        el.classList.remove('zero');
         const gapKg = Math.round(gapKcal / KCAL_PER_KG * 100) / 100;
         const daysLeft = deficit > 0 ? Math.ceil(gapKcal / deficit) : 0;
-        const cumLine = weightSetDate
-          ? `自 ${formatDateShort(weightSetDate)}（${round1(anchorWeight)} kg）已累计缺口 ${Math.round(cum)} 大卡`
-          : '';
-        el.innerHTML = `🎯 距离目标体重 <b>${round1(weightTarget)}</b> kg 还需缺口 <b>${Math.round(gapKcal)}</b> 大卡 ≈ <b>${gapKg}</b> kg`
-          + `<br>${cumLine}${cumLine && daysLeft > 0 ? ' · ' : ''}`
-          + (daysLeft > 0 ? `按每日 ${round1(deficit)} 大卡约还需 <b>${daysLeft}</b> 天` : '');
+        // 进度条：从锚点体重到目标体重这段路，已累计的缺口走了多少。
+        const pct = totalKcal > 0 ? Math.max(0, Math.min(100, cum / totalKcal * 100)) : 0;
+        el.innerHTML =
+          `<div class="goal-head">${iconHtml('target')}<span>目标 ${round1(weightTarget)} kg</span>`
+          + (daysLeft > 0 ? `<span class="goal-days">约 ${daysLeft} 天</span>` : '') + `</div>`
+          + `<div class="goal-main"><span class="num">${gapKg}</span><span class="unit">kg</span>`
+          + `<span class="goal-sub">还差 ${fmt(Math.round(gapKcal))} 大卡</span></div>`
+          + `<div class="goal-track"><i style="width:${pct.toFixed(1)}%"></i></div>`
+          + `<div class="goal-ends"><span${weightSetDate ? ` title="${formatDateShort(weightSetDate)} 起"` : ''}>${round1(anchorWeight)} kg</span><span>${round1(weightTarget)} kg</span></div>`;
       }
     }
     el.classList.remove('hidden');
@@ -1056,26 +1117,18 @@
   function renderToday() {
     persistSnapshot(); // 每次记录/运动量/设置变动后都会走到这里，顺手把快照更新掉
     renderGoalBanner();
-    $('#dateLine').textContent = formatDateLong(currentDate || todayStr());
+    $('#dateLine').textContent = formatDateMid(currentDate || todayStr(), true);
     updateCheatButton();
     const target = targetIntake();
     const total = entriesTotal(todayEntries);
-    const remaining = target - total;
-    $('#totalToday').textContent = round1(total);
-    $('#remaining').textContent = round1(remaining);
-    const pct = target > 0 ? Math.min(100, (total / target) * 100) : 0;
-    $('#progressBar').style.width = pct + '%';
-    $('#progressText').textContent = `${round1(total)} / ${round1(target)} 大卡`;
-    const over = total > target;
-    $('#progressBar').classList.toggle('over', over);
-    document.querySelector('.summary-card').classList.toggle('over', over);
+    paintSummary(total, target);
 
     if (profile) {
-      $('#bdBmr').textContent = round1(profile.bmr);
+      $('#bdBmr').textContent = fmt(profile.bmr);
       const exInput = $('#bdExerciseInput');
       if (document.activeElement !== exInput) exInput.value = round1(dailyExercise);
-      $('#bdDeficit').textContent = round1(deficit);
-      $('#bdTarget').textContent = round1(target);
+      $('#bdDeficit').textContent = fmt(deficit);
+      $('#bdTarget').textContent = fmt(target);
     }
 
     const list = $('#entryList');
@@ -1083,44 +1136,74 @@
     if (todayEntries.length === 0) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = '还没有记录，添加第一项吧';
+      li.textContent = '还没有记录';
       list.appendChild(li);
       return;
     }
     for (const e of todayEntries) {
       const li = document.createElement('li');
+      const kind = entryKind(e);
+      const lead = document.createElement('span');
+      lead.className = 'lead ' + kind;
+      lead.appendChild(icon(ENTRY_ICONS[kind]));
       const left = document.createElement('div');
+      left.className = 'entry-main';
       const name = document.createElement('div');
       name.className = 'name';
       name.textContent = e.name;
-      const detail = document.createElement('div');
-      detail.className = 'detail';
-      const time = formatTime(e.created_at);
-      const detailParts = [];
-      if (e.detail) detailParts.push(e.detail);
-      if (time) detailParts.push(time);
-      detail.textContent = detailParts.join(' · ');
       left.appendChild(name);
-      left.appendChild(detail);
+      const d = entryDetail(e);
+      if (d) {
+        const detail = document.createElement('div');
+        detail.className = 'detail';
+        detail.textContent = d;
+        left.appendChild(detail);
+      }
 
-      const right = document.createElement('div');
-      right.style.display = 'flex';
-      right.style.alignItems = 'center';
-      const kcal = document.createElement('span');
-      kcal.className = 'kcal';
-      kcal.textContent = `${round1(e.calories)} 大卡`;
+      // 右侧两行：热量在上，添加时间在下。
+      const kcal = document.createElement('div');
+      kcal.className = 'entry-side';
+      const time = formatTime(e.created_at);
+      kcal.innerHTML = `<span class="kcal">${fmt(e.calories)}<small>大卡</small></span>`
+        + (time ? `<span class="time">${time}</span>` : '');
       const del = document.createElement('button');
       del.className = 'delete';
-      del.textContent = '×';
       del.title = '删除';
+      del.setAttribute('aria-label', `删除 ${e.name}`);
+      del.appendChild(icon('xmark'));
       del.addEventListener('click', () => removeEntry(e.id));
-      right.appendChild(kcal);
-      right.appendChild(del);
 
+      li.appendChild(lead);
       li.appendChild(left);
-      li.appendChild(right);
+      li.appendChild(kcal);
+      li.appendChild(del);
       list.appendChild(li);
     }
+  }
+  // 副标题去重：「来自冰箱」「AI 估算」由左侧图标表达，直接输入的「95 大卡」和右侧数字重复。
+  function entryDetail(e) {
+    let d = (e.detail || '').replace(/\s*·\s*来自冰箱$/, '');
+    if (d === 'AI 估算' || d === '手动补录') d = '';
+    if (e.mode === 'direct' && /^[\d.]+ 大卡$/.test(d)) d = '';
+    return d;
+  }
+  const ENTRY_ICONS = { ai: 'sparkles', fridge: 'fridge', quantity: 'scale', direct: 'flame' };
+  function entryKind(e) {
+    if (e.mode === 'ai') return 'ai';
+    if (e.fridge_item_id || /来自冰箱/.test(e.detail || '')) return 'fridge';
+    if (e.mode === 'quantity') return 'quantity';
+    return 'direct';
+  }
+  // 圆环 + 摘要数字。renderToday 和运动量输入框的实时回显共用。
+  function paintSummary(total, target) {
+    const remaining = target - total;
+    const over = total > target;
+    $('#totalToday').textContent = fmt(total);
+    $('#remaining').textContent = fmt(Math.abs(remaining));
+    $('#remainingLabel').textContent = over ? '超出' : '剩余';
+    const pct = target > 0 ? Math.min(100, (total / target) * 100) : 0;
+    $('#progressBar').style.strokeDashoffset = String(100 - pct);
+    document.querySelector('.summary-card').classList.toggle('over', over);
   }
   function fridgeKcalLabel(item) {
     return `${round1(item.kcal)} 大卡 / ${FRIDGE_BASIS_LABEL[item.basis]}`;
@@ -1137,9 +1220,9 @@
   // 进度文本跟着计量走：100g/ml 的按克（和摄入量单位一致），每份的按份。
   function volumeText(vol, item) {
     if (item && item.basis === 'per_serving') {
-      return `📦 ${round1(vol.used)} / ${round1(vol.total)} 份`;
+      return `${round1(vol.used)} / ${round1(vol.total)} 份`;
     }
-    return `🥛 ${round1(vol.used)} / ${round1(vol.total)} g`;
+    return `${round1(vol.used)} / ${round1(vol.total)} g`;
   }
   function buildVolumeProgress(vol, item) {
     const wrap = document.createElement('div');
@@ -1162,9 +1245,18 @@
   function updateVolumeFieldVisibility() {
     const perServing = $('#f_basis').value === 'per_serving';
     $('#f_volume_title').textContent = perServing ? '余量追踪' : '总量追踪';
-    $('#f_volume_hint').textContent = perServing
-      ? '（选填：一包总份数，如 10 片装面包填 10，吃完自动归零）'
-      : '（选填：一瓶总量，单位克，如 2L 牛奶填 2000，吃完自动归零）';
+    $('#f_volume').placeholder = perServing ? '一包总份数，选填' : '一瓶总克数，选填';
+  }
+  // 过期日徽标：已过期红色，3 天内橙色，其余灰色。
+  function expiryBadge(dateStr) {
+    if (!dateStr) return null;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    const days = Math.round((new Date(y, m - 1, d) - t) / 86400000);
+    const b = document.createElement('span');
+    b.className = 'badge' + (days < 0 ? ' expired' : days <= 3 ? ' soon' : '');
+    b.textContent = days < 0 ? '已过期' : days === 0 ? '今天过期' : days <= 3 ? `${days} 天后过期` : `${m}/${d} 过期`;
+    return b;
   }
   function renderFridge() {
     persistSnapshot();
@@ -1174,21 +1266,22 @@
     if (fridgeItems.length === 0) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = '冰箱还是空的，先添加一项吧';
+      li.textContent = '冰箱是空的';
       list.appendChild(li);
       return;
     }
     for (const item of fridgeItems) {
       const li = document.createElement('li');
       const left = document.createElement('div');
+      left.className = 'entry-main';
       const name = document.createElement('div');
       name.className = 'name';
       name.textContent = item.name;
       const detail = document.createElement('div');
       detail.className = 'detail';
-      let detailText = fridgeKcalLabel(item);
-      if (item.expiry_date) detailText += ` · 过期 ${item.expiry_date}`;
-      detail.textContent = detailText;
+      detail.textContent = fridgeKcalLabel(item);
+      const badge = expiryBadge(item.expiry_date);
+      if (badge) detail.appendChild(badge);
       left.appendChild(name);
       left.appendChild(detail);
       const vol = volumeInfo(item);
@@ -1199,7 +1292,7 @@
       if (vol) {
         const resetBtn = document.createElement('button');
         resetBtn.className = 'edit';
-        resetBtn.textContent = '↺';
+        resetBtn.appendChild(icon('reset'));
         resetBtn.title = item.basis === 'per_serving' ? '进度归零（换新一包）' : '进度归零（换新一瓶）';
         resetBtn.addEventListener('click', async () => {
           const updated = await updateFridgeItem(item.id, { volume_used_ml: 0 });
@@ -1209,12 +1302,12 @@
       }
       const editBtn = document.createElement('button');
       editBtn.className = 'edit';
-      editBtn.textContent = '✎';
+      editBtn.appendChild(icon('pencil'));
       editBtn.title = '编辑';
       editBtn.addEventListener('click', () => enterFridgeEdit(item));
       const delBtn = document.createElement('button');
       delBtn.className = 'delete';
-      delBtn.textContent = '×';
+      delBtn.appendChild(icon('trash'));
       delBtn.title = '删除';
       delBtn.addEventListener('click', () => handleDeleteFridge(item));
       actions.appendChild(editBtn);
@@ -1250,40 +1343,66 @@
     if (prev && fridgeItems.some(it => it.id === prev)) {
       sel.value = prev;
     }
+    renderFridgeChips();
     updateFridgePickerInfo();
     updateFridgePreview();
   }
-  function showLastEntryToast(entry, extraNote) {
-    const total = entriesTotal(todayEntries);
-    const remaining = targetIntake() - total;
-    const toast = $('#lastEntryToast');
-    const remText = remaining >= 0
-      ? `剩余 ${round1(remaining)} 大卡。`
-      : `已超出 ${round1(-remaining)} 大卡。`;
-    toast.innerHTML = `已添加 <b>${entry.name}</b>：${round1(entry.calories)} 大卡。今日累计 ${round1(total)} 大卡，${remText}`
-      + (extraNote ? `<br>${extraNote}` : '');
-    toast.classList.remove('hidden');
-    toast.style.background = remaining < 0 ? '#fef2f2' : '#ecfdf5';
-    toast.style.borderColor = remaining < 0 ? '#fecaca' : '#a7f3d0';
-    toast.style.color = remaining < 0 ? '#991b1b' : '#065f46';
+  // 「从冰箱选择」用一排可横滑的胶囊代替下拉框。#q_fridge_item 这个 <select>
+  // 仍然是唯一的数据源（视觉隐藏），胶囊只负责改它的值并派发 change。
+  function renderFridgeChips() {
+    const wrap = $('#q_fridge_chips');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (fridgeItems.length === 0) {
+      const p = document.createElement('div');
+      p.className = 'chips-empty';
+      p.textContent = '冰箱是空的';
+      wrap.appendChild(p);
+      return;
+    }
+    for (const item of fridgeItems) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.dataset.id = item.id;
+      b.textContent = item.name;
+      b.addEventListener('click', () => {
+        const sel = $('#q_fridge_item');
+        sel.value = sel.value === item.id ? '' : item.id; // 再点一次取消选择
+        sel.dispatchEvent(new Event('change'));
+      });
+      wrap.appendChild(b);
+    }
   }
-  // AI 一次性添加多项时的 toast：列名字 + 合计。只有一项时回退到原单项 toast。
+  function syncFridgeChips() {
+    const id = $('#q_fridge_item').value;
+    $$('#q_fridge_chips .chip').forEach(c => c.classList.toggle('active', c.dataset.id === id));
+  }
+  // 添加成功后的浮动提示：第一行是加了什么，第二行是还剩多少（或冰箱余量变化）。
+  function remainingLine() {
+    const remaining = targetIntake() - entriesTotal(todayEntries);
+    return {
+      over: remaining < 0,
+      text: remaining >= 0 ? `还剩 ${fmt(remaining)} 大卡` : `超出 ${fmt(-remaining)} 大卡`,
+    };
+  }
+  function showLastEntryToast(entry, extraNote) {
+    const r = remainingLine();
+    showToast(`<div class="toast-icon">${iconHtml('check')}</div>`
+      + `<div class="toast-body"><div class="toast-row"><b>${escapeHtml(entry.name)}</b><span class="toast-kcal">+${fmt(entry.calories)} 大卡</span></div>`
+      + `<div class="toast-row sub"><span class="rem">${r.text}</span>${extraNote ? `<span>${escapeHtml(extraNote)}</span>` : ''}</div></div>`,
+      r.over ? 'over' : '');
+  }
+  // AI 一次性添加多项：只有一项时回退到单项提示。
   function showLastEntriesToast(entries) {
     if (!entries || entries.length === 0) return;
     if (entries.length === 1) { showLastEntryToast(entries[0]); return; }
-    const total = entriesTotal(todayEntries);
-    const remaining = targetIntake() - total;
+    const r = remainingLine();
     const itemsKcal = entries.reduce((s, e) => s + Number(e.calories), 0);
-    const names = entries.map(e => e.name).join('、');
-    const toast = $('#lastEntryToast');
-    const remText = remaining >= 0
-      ? `剩余 ${round1(remaining)} 大卡。`
-      : `已超出 ${round1(-remaining)} 大卡。`;
-    toast.innerHTML = `已添加 <b>${entries.length} 项</b>（${names}）共 ${round1(itemsKcal)} 大卡。今日累计 ${round1(total)} 大卡，${remText}`;
-    toast.classList.remove('hidden');
-    toast.style.background = remaining < 0 ? '#fef2f2' : '#ecfdf5';
-    toast.style.borderColor = remaining < 0 ? '#fecaca' : '#a7f3d0';
-    toast.style.color = remaining < 0 ? '#991b1b' : '#065f46';
+    showToast(`<div class="toast-icon">${iconHtml('check')}</div>`
+      + `<div class="toast-body"><div class="toast-row"><b>${entries.length} 项食物</b><span class="toast-kcal">+${fmt(itemsKcal)} 大卡</span></div>`
+      + `<div class="toast-row sub"><span class="rem">${r.text}</span></div></div>`,
+      r.over ? 'over' : '');
   }
   function renderStats() {
     // 改过往日数据（补录/改运动/标放纵）会改累计缺口，而那些路径只调 renderStats；
@@ -1323,12 +1442,13 @@
     // 区间内只要有放纵日，日均差额就失去参考意义：不显示平均数，
     // 改为提示存在几天放纵日。
     const cheatCount = series.filter(s => s.cheat).length;
+    const avgCls = recordedSeries.length === 0 ? '' : avgDiff > 0 ? ' over' : avgDiff < 0 ? ' under' : '';
     const avgItem = cheatCount > 0
-      ? `<div class="item"><div class="num cheat">🍰</div><div class="lab">存在 ${cheatCount} 天放纵日，不显示之前的平均数</div></div>`
-      : `<div class="item"><div class="num">${formatSignedKcal(avgDiff)}</div><div class="lab">日均差额 (摄入−消耗)</div></div>`;
+      ? `<div class="item"><div class="lab">日均差额</div><div class="num cheat">—</div><div class="note">含 ${cheatCount} 天放纵日</div></div>`
+      : `<div class="item"><div class="lab">日均差额</div><div class="num${avgCls}">${formatSignedKcal(avgDiff)}</div></div>`;
     $('#statsSummary').innerHTML = `
       ${avgItem}
-      <div class="item"><div class="num">${overCount}</div><div class="lab">超额天数</div></div>
+      <div class="item"><div class="lab">超额</div><div class="num${overCount > 0 ? ' over' : ''}">${overCount}<small>天</small></div></div>
     `;
 
     const chart = $('#chart');
@@ -1377,7 +1497,7 @@
         const mark = document.createElement('div');
         mark.className = 'bar-cheat';
         mark.title = `${s.date}: 放纵日（不计入统计）`;
-        mark.textContent = '🍰';
+        mark.appendChild(icon('cake'));
         slot.appendChild(mark);
       } else if (s.recorded) {
         const diff = s.diff;
@@ -1410,10 +1530,8 @@
     const withData = series.filter(s => s.recorded || s.cheat).slice().reverse();
     if (withData.length === 0) {
       const li = document.createElement('li');
-      li.style.color = 'var(--muted)';
-      li.style.textAlign = 'center';
-      li.style.padding = '12px 0';
-      li.textContent = '暂无历史记录';
+      li.className = 'empty';
+      li.textContent = '暂无记录';
       list.appendChild(li);
     } else {
       for (const s of withData) {
@@ -1422,18 +1540,18 @@
         li.addEventListener('click', () => openDayDetail(s.date));
         const dateSpan = document.createElement('span');
         dateSpan.className = 'date';
-        dateSpan.textContent = formatDateLong(s.date);
+        dateSpan.textContent = formatDateMid(s.date);
         const totalSpan = document.createElement('span');
         if (s.cheat) {
           totalSpan.className = 'total cheat';
-          totalSpan.textContent = '🍰 放纵日';
+          totalSpan.textContent = '放纵日';
         } else {
           const diff = s.diff;
           let cls = 'total';
           if (diff > 0) cls += ' over';
           else if (diff < 0) cls += ' under';
           totalSpan.className = cls;
-          totalSpan.textContent = `${formatSignedKcal(diff)} 大卡`;
+          totalSpan.innerHTML = `${formatSignedKcal(diff)}<small>大卡</small>`;
         }
         li.appendChild(dateSpan);
         li.appendChild(totalSpan);
@@ -1453,17 +1571,19 @@
     }
     if (profile) wcInput.placeholder = String(round1(profile.weight));
     if (profile) {
-      $('#settingsBmr').textContent = round1(profile.bmr);
+      $('#settingsBmr').textContent = fmt(profile.bmr);
       const exLabel = round1(profile.exercise);
       const exNow = round1(dailyExercise);
       $('#settingsExercise').textContent = exNow === exLabel
         ? exLabel
         : `${exNow}（默认 ${exLabel}）`;
       $('#settingsDeficit').textContent = round1(deficit);
-      $('#settingsTarget').textContent = round1(targetIntake());
+      $('#settingsTarget').textContent = fmt(targetIntake());
       const shownWeight = weightCurrent != null ? weightCurrent : profile.weight;
-      $('#settingsBodyInfo').textContent =
-        `${profile.gender} · ${profile.age} 岁 · ${profile.height} cm · ${shownWeight} kg`;
+      $('#settingsBodyInfo').innerHTML = [
+        ['性别', profile.gender, ''], ['年龄', profile.age, '岁'],
+        ['身高', profile.height, 'cm'], ['体重', round1(shownWeight), 'kg'],
+      ].map(([k, v, u]) => `<div class="metric"><span class="metric-label">${k}</span><span class="metric-val">${escapeHtml(v)}<small>${u}</small></span></div>`).join('');
     }
   }
 
@@ -1473,7 +1593,7 @@
   function closeDayDetail() {
     dayDetailDate = null;
     dayDetailEntries = [];
-    $('#dayDetailOverlay').classList.add('hidden');
+    closeSheet('#dayDetailOverlay');
   }
   function dayExerciseInfo(date) {
     const def = profile ? profile.exercise : 0;
@@ -1494,21 +1614,18 @@
   }
   function dayExHintText(date) {
     const ex = dayExerciseInfo(date);
-    return ex.isOverride
-      ? `默认 ${round1(ex.def)} 大卡 · 清空输入可恢复默认`
-      : `当前为默认值 ${round1(ex.def)} 大卡`;
+    return ex.isOverride ? `默认 ${fmt(ex.def)} 大卡，清空即恢复` : '';
   }
   async function openDayDetail(date) {
     dayDetailDate = date;
-    const overlay = $('#dayDetailOverlay');
-    $('#dayDetailDate').textContent = formatDateLong(date);
+    $('#dayDetailDate').textContent = formatDateMid(date);
     $('#dayDetailEntries').innerHTML = '<li class="empty">加载中…</li>';
     $('#dayDetailCheat').checked = cheatDays.has(date);
     const ex = dayExerciseInfo(date);
     $('#dayDetailExercise').value = round1(ex.value);
     $('#dayDetailExHint').textContent = dayExHintText(date);
     $('#dayDetailSummary').innerHTML = '';
-    overlay.classList.remove('hidden');
+    openSheet('#dayDetailOverlay');
     try {
       dayDetailEntries = await fetchEntriesForDate(date);
     } catch (e) {
@@ -1527,11 +1644,11 @@
     const diff = total - expenditure;
     const cheat = $('#dayDetailCheat').checked;
     const diffHtml = cheat
-      ? `<div class="item"><div class="num cheat">🍰</div><div class="lab">放纵日·不计入</div></div>`
-      : `<div class="item"><div class="num">${formatSignedKcal(diff)}</div><div class="lab">差额</div></div>`;
+      ? `<div class="item"><div class="lab">差额</div><div class="num cheat">—</div></div>`
+      : `<div class="item"><div class="lab">差额</div><div class="num ${diff > 0 ? 'over' : 'under'}">${formatSignedKcal(diff)}</div></div>`;
     $('#dayDetailSummary').innerHTML = `
-      <div class="item"><div class="num">${round1(total)}</div><div class="lab">摄入</div></div>
-      <div class="item"><div class="num">${round1(expenditure)}</div><div class="lab">消耗</div></div>
+      <div class="item"><div class="lab">摄入</div><div class="num">${fmt(total)}</div></div>
+      <div class="item"><div class="lab">消耗</div><div class="num">${fmt(expenditure)}</div></div>
       ${diffHtml}
     `;
   }
@@ -1553,10 +1670,10 @@
       name.className = 'name';
       name.textContent = e.name;
       left.appendChild(name);
-      if (e.detail) {
+      if (entryDetail(e)) {
         const detail = document.createElement('div');
         detail.className = 'detail';
-        detail.textContent = e.detail;
+        detail.textContent = entryDetail(e);
         left.appendChild(detail);
       }
       const right = document.createElement('div');
@@ -1572,7 +1689,7 @@
       unit.textContent = '大卡';
       const del = document.createElement('button');
       del.className = 'delete';
-      del.textContent = '×';
+      del.appendChild(icon('trash'));
       del.title = '删除';
       del.addEventListener('click', () => handleDeleteDayEntry(e));
       right.appendChild(kcalInput);
@@ -1611,7 +1728,7 @@
     if (!dayDetailDate) return;
     const name = $('#dayDetailAddName').value.trim() || '未命名';
     const v = parseFloat($('#dayDetailAddKcal').value);
-    if (!isFinite(v) || v <= 0) { alert('请输入有效大卡数'); return; }
+    if (!isFinite(v) || v <= 0) { toast('请输入有效大卡数'); return; }
     const btn = $('#dayDetailAddBtn');
     btn.disabled = true; const old = btn.textContent; btn.textContent = '补录中…';
     const entry = await insertEntryForDate(dayDetailDate, {
@@ -1674,7 +1791,7 @@
     const name = $('#d_name').value.trim() || '未命名';
     const amount = parseFloat($('#d_amount').value);
     const unit = $('#d_unit').value;
-    if (!isFinite(amount) || amount <= 0) { alert('请输入有效数值'); return; }
+    if (!isFinite(amount) || amount <= 0) { toast('请输入有效数值'); return; }
     const kcal = unit === 'kj' ? amount * KJ_TO_KCAL : amount;
     const detail = unit === 'kj' ? `${round1(amount)} kJ` : `${round1(amount)} 大卡`;
     const btn = $('#addDirectBtn');
@@ -1696,8 +1813,8 @@
     const unit = $('#q_unit').value;
     const per100 = parseFloat($('#q_per100').value);
     const energyUnit = $('#q_energy_unit').value;
-    if (!isFinite(amount) || amount <= 0) { alert('请输入有效摄入量'); return; }
-    if (!isFinite(per100) || per100 < 0) { alert('请输入每 100 单位的能量值'); return; }
+    if (!isFinite(amount) || amount <= 0) { toast('请输入有效摄入量'); return; }
+    if (!isFinite(per100) || per100 < 0) { toast('请输入每 100 单位的能量值'); return; }
     const per100Kcal = energyUnit === 'kj' ? per100 * KJ_TO_KCAL : per100;
     const kcal = (amount / 100) * per100Kcal;
     const energyLabel = energyUnit === 'kj' ? '千焦' : '大卡';
@@ -1719,9 +1836,9 @@
   async function handleAddFromFridge() {
     const btn = $('#addFridgeEntryBtn');
     const item = getSelectedFridgeItem();
-    if (!item) { alert('请先选择冰箱里的食物'); return; }
+    if (!item) { toast('请先选择冰箱里的食物'); return; }
     const amount = getFridgeAmount();
-    if (!isFinite(amount) || amount <= 0) { alert('请输入有效摄入量'); return; }
+    if (!isFinite(amount) || amount <= 0) { toast('请输入有效摄入量'); return; }
     let kcal, detail;
     if (item.basis === 'per_serving') {
       kcal = amount * Number(item.kcal);
@@ -1753,10 +1870,10 @@
           renderFridge();
           const nv = volumeInfo(updated);
           const perServing = item.basis === 'per_serving';
-          const doneText = perServing ? '📦 这包吃完啦' : '🥛 这瓶喝完啦';
+          const doneText = perServing ? '这包吃完了' : '这瓶喝完了';
           const nextText = perServing ? '新一包' : '新一瓶';
           volNote = finished
-            ? `${doneText}，进度已归零${nv && nv.used > 0 ? `（${nextText} ${volumeText(nv, updated)}）` : ''}`
+            ? `${doneText}${nv && nv.used > 0 ? `，${nextText} ${volumeText(nv, updated)}` : ''}`
             : `进度 ${volumeText(nv, updated)}`;
         }
       }
@@ -1782,18 +1899,22 @@
     const info = $('#q_fridge_info');
     const unitEl = $('#q_fridge_unit');
     if (!info || !unitEl) return;
+    syncFridgeChips();
     const item = getSelectedFridgeItem();
     if (!item) {
-      info.textContent = '先选一项冰箱里的食物';
+      info.textContent = '';
       info.classList.remove('has-pick');
       unitEl.textContent = '克';
       return;
     }
-    let text = `${item.name}：${fridgeKcalLabel(item)}`;
-    if (item.expiry_date) text += ` · 过期 ${item.expiry_date}`;
+    info.innerHTML = '';
+    const kc = document.createElement('span');
+    kc.textContent = fridgeKcalLabel(item);
+    info.appendChild(kc);
     const vol = volumeInfo(item);
-    if (vol) text += ` · ${volumeText(vol, item)}`;
-    info.textContent = text;
+    if (vol) info.appendChild(buildVolumeProgress(vol, item));
+    const badge = expiryBadge(item.expiry_date);
+    if (badge) info.appendChild(badge);
     info.classList.add('has-pick');
     // 单位跟着计量走，不用选：「每份」按份，「100g/ml」统一按克。
     unitEl.textContent = item.basis === 'per_serving' ? '份' : '克';
@@ -1802,7 +1923,6 @@
     editingFridgeId = null;
     $('#fridgeFormTitle').textContent = '添加到冰箱';
     $('#addFridgeBtn').textContent = '添加';
-    $('#cancelFridgeEditBtn').classList.add('hidden');
     $('#f_name').value = '';
     $('#f_kcal').value = '';
     $('#f_unit').value = 'kj';
@@ -1814,8 +1934,8 @@
   function enterFridgeEdit(item) {
     editingFridgeId = item.id;
     $('#fridgeFormTitle').textContent = '编辑食物';
-    $('#addFridgeBtn').textContent = '保存修改';
-    $('#cancelFridgeEditBtn').classList.remove('hidden');
+    $('#addFridgeBtn').textContent = '保存';
+    openSheet('#fridgeSheet');
     $('#f_name').value = item.name;
     // 入库一律是 kcal，所以编辑回填时单位也固定 kcal——避免回填 kJ 时再换一次算。
     $('#f_kcal').value = round1(item.kcal);
@@ -1825,7 +1945,25 @@
     $('#f_volume').value = vol ? round1(vol.total) : '';
     updateVolumeFieldVisibility();
     $('#f_expiry').value = item.expiry_date || '';
-    $('#f_name').focus();
+  }
+  // 底部弹层（冰箱表单、往日详情）。打开时记下触发它的元素，关上后把焦点还回去。
+  let sheetReturnFocus = null;
+  function openSheet(sel) {
+    const el = $(sel);
+    if (!el.classList.contains('hidden')) return;
+    sheetReturnFocus = document.activeElement;
+    el.classList.remove('hidden');
+  }
+  function closeSheet(sel) {
+    const el = $(sel);
+    if (el.classList.contains('hidden')) return;
+    el.classList.add('hidden');
+    if (sheetReturnFocus && sheetReturnFocus.focus) { try { sheetReturnFocus.focus({ preventScroll: true }); } catch (_) {} }
+    sheetReturnFocus = null;
+  }
+  function closeFridgeSheet() {
+    resetFridgeForm();
+    closeSheet('#fridgeSheet');
   }
   async function handleAddOrSaveFridge() {
     const name = $('#f_name').value.trim();
@@ -1833,8 +1971,8 @@
     const unit = $('#f_unit').value;
     const basis = $('#f_basis').value;
     const expiry = $('#f_expiry').value || null;
-    if (!name) { alert('请输入食物名称'); return; }
-    if (!isFinite(rawKcal) || rawKcal <= 0) { alert('请输入有效的热量值'); return; }
+    if (!name) { toast('请输入食物名称'); return; }
+    if (!isFinite(rawKcal) || rawKcal <= 0) { toast('请输入有效的热量值'); return; }
     const kcal = round1(unit === 'kj' ? rawKcal * KJ_TO_KCAL : rawKcal);
     // 余量追踪：100g/ml 条目填一瓶总量（克），每份条目填一包总份数；
     // 留空/无效 = 不追踪，顺手把已用量归零，免得之后重新开启时冒出上一瓶/包的旧进度。
@@ -1855,7 +1993,7 @@
     }
     btn.disabled = false; btn.textContent = old;
     if (ok) {
-      resetFridgeForm();
+      closeFridgeSheet();
       renderFridge();
     }
   }
@@ -1863,7 +2001,7 @@
     if (!confirm(`确定从冰箱里删除「${item.name}」？`)) return;
     await removeFridgeItem(item.id);
     // 删的恰好是正在编辑那项，退出编辑态。
-    if (editingFridgeId === item.id) resetFridgeForm();
+    if (editingFridgeId === item.id) closeFridgeSheet();
     renderFridge();
   }
   // 只清掉上一次估算结果（结果区/推理/添加按钮），不动图片和报错。
@@ -2111,6 +2249,25 @@
   }
 
   // ---------- Setup events ----------
+  // 分段控件的滑块：--i 是选中项的下标，CSS 负责动画。
+  function moveSegThumb(btn) {
+    const seg = btn.parentElement;
+    seg.style.setProperty('--i', Array.prototype.indexOf.call(seg.children, btn));
+  }
+  function switchTab(name) {
+    const target = $('#tab-' + name);
+    if (!target) return;
+    const tabs = Array.from($$('.tab'));
+    tabs.forEach((x, i) => {
+      const on = x.dataset.tab === name;
+      x.classList.toggle('active', on);
+      if (on) $('.tabbar').style.setProperty('--ti', i);
+    });
+    $$('.tab-panel').forEach(x => x.classList.toggle('active', x === target));
+    document.body.dataset.tab = name;
+    window.scrollTo(0, 0);
+    if (name === 'stats') renderStats();
+  }
   function setupEvents() {
     $('#loginForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -2122,24 +2279,41 @@
       const cleaned = e.target.value.replace(/\D/g, '');
       if (cleaned !== e.target.value) e.target.value = cleaned;
     });
-    $('#logoutBtn').addEventListener('click', handleLogout);
+    $$('#loginSeg .seg').forEach(b => {
+      b.addEventListener('click', () => {
+        $('#loginUser').value = b.dataset.user;
+        syncLoginSeg();
+        $('#loginPassword').focus();
+      });
+    });
+    $('#loginUser').addEventListener('change', syncLoginSeg);
+    $('#accountBtn').addEventListener('click', () => switchTab('settings'));
+    $('#goalBanner').addEventListener('click', () => {
+      if ($('#goalBanner').classList.contains('empty')) switchTab('settings');
+    });
     $('#settingsLogoutBtn').addEventListener('click', handleLogout);
     $('#cheatToggleBtn').addEventListener('click', handleToggleCheat);
     setupDayDetailEvents();
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('#dayDetailOverlay').classList.contains('hidden')) closeDayDetail();
+      else if (!$('#fridgeSheet').classList.contains('hidden')) closeFridgeSheet();
+    });
 
     $$('.tab').forEach(t => {
-      t.addEventListener('click', () => {
-        $$('.tab').forEach(x => x.classList.remove('active'));
-        $$('.tab-panel').forEach(x => x.classList.remove('active'));
-        t.classList.add('active');
-        $('#tab-' + t.dataset.tab).classList.add('active');
-        if (t.dataset.tab === 'stats') renderStats();
-      });
+      t.addEventListener('click', () => switchTab(t.dataset.tab));
     });
+    // 大标题滚出视野后，顶栏显示小标题 + 玻璃底（iOS 导航栏的行为）。
+    let scrolled = false;
+    window.addEventListener('scroll', () => {
+      const s = window.scrollY > 36;
+      if (s !== scrolled) { scrolled = s; document.body.classList.toggle('scrolled', s); }
+    }, { passive: true });
     $$('.mode-btn').forEach(b => {
       b.addEventListener('click', () => {
         $$('.mode-btn').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
+        moveSegThumb(b);
         inputMode = b.dataset.mode;
         $('#mode-fridge').classList.toggle('hidden', inputMode !== 'fridge');
         $('#mode-direct').classList.toggle('hidden', inputMode !== 'direct');
@@ -2151,6 +2325,7 @@
       b.addEventListener('click', () => {
         $$('.range-btn').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
+        moveSegThumb(b);
         statsRange = b.dataset.range;
         renderStats();
       });
@@ -2169,7 +2344,14 @@
     $('#q_fridge_amount').addEventListener('input', updateFridgePreview);
 
     $('#addFridgeBtn').addEventListener('click', handleAddOrSaveFridge);
-    $('#cancelFridgeEditBtn').addEventListener('click', () => resetFridgeForm());
+    $('#cancelFridgeEditBtn').addEventListener('click', closeFridgeSheet);
+    $('#fridgeAddOpenBtn').addEventListener('click', () => {
+      resetFridgeForm();
+      openSheet('#fridgeSheet');
+    });
+    $('#fridgeSheet').addEventListener('click', (e) => {
+      if (e.target === $('#fridgeSheet')) closeFridgeSheet();
+    });
     $('#f_basis').addEventListener('change', updateVolumeFieldVisibility);
     $('#estimateBtn').addEventListener('click', handleEstimateAi);
     $('#addAiBtn').addEventListener('click', handleAddAi);
@@ -2206,18 +2388,9 @@
       };
       persistPendingExerciseSave();
       exerciseSaveTimer = setTimeout(flushPendingExerciseSave, EXERCISE_SAVE_DEBOUNCE_MS);
-      $('#bdTarget').textContent = round1(targetIntake());
-      // 重算 summary + 进度条但不刷新输入框（用户正在打字）
-      const total = entriesTotal(todayEntries);
-      const target = targetIntake();
-      const remaining = target - total;
-      $('#remaining').textContent = round1(remaining);
-      const pct = target > 0 ? Math.min(100, (total / target) * 100) : 0;
-      $('#progressBar').style.width = pct + '%';
-      $('#progressText').textContent = `${round1(total)} / ${round1(target)} 大卡`;
-      const over = total > target;
-      $('#progressBar').classList.toggle('over', over);
-      document.querySelector('.summary-card').classList.toggle('over', over);
+      // 重算目标和圆环，但不刷新输入框（用户正在打字）
+      $('#bdTarget').textContent = fmt(targetIntake());
+      paintSummary(entriesTotal(todayEntries), targetIntake());
     });
     bdEx.addEventListener('blur', () => {
       if (bdEx.value === '' || !isFinite(parseFloat(bdEx.value))) {
@@ -2240,27 +2413,27 @@
 
     $('#saveDeficitBtn').addEventListener('click', async () => {
       const v = parseFloat($('#deficitInput').value);
-      if (!isFinite(v) || v < 0) { alert('请输入有效数值'); return; }
+      if (!isFinite(v) || v < 0) { toast('请输入有效数值'); return; }
       if (v > MAX_PLAUSIBLE_DEFICIT) {
-        alert(`缺口不能超过 ${MAX_PLAUSIBLE_DEFICIT} 大卡`);
+        toast(`缺口不能超过 ${MAX_PLAUSIBLE_DEFICIT} 大卡`);
         return;
       }
       const btn = $('#saveDeficitBtn');
       btn.disabled = true; const old = btn.textContent; btn.textContent = '保存中…';
       const ok = await saveDeficit(round1(v));
       btn.disabled = false; btn.textContent = old;
-      if (ok) { renderToday(); renderStats(); renderSettings(); alert('已保存'); }
+      if (ok) { renderToday(); renderStats(); renderSettings(); toast('已保存', 'ok'); }
     });
     $('#saveWeightBtn').addEventListener('click', async () => {
       const cur = plausibleWeight($('#weightCurrentInput').value);
       const tgt = plausibleWeight($('#weightTargetInput').value);
-      if (cur == null) { alert('请输入有效的当前体重（kg）'); return; }
-      if (tgt == null) { alert('请输入有效的目标体重（kg）'); return; }
+      if (cur == null) { toast('请输入有效的当前体重（kg）'); return; }
+      if (tgt == null) { toast('请输入有效的目标体重（kg）'); return; }
       const btn = $('#saveWeightBtn');
       btn.disabled = true; const old = btn.textContent; btn.textContent = '保存中…';
       const ok = await saveWeights(round1(cur), round1(tgt));
       btn.disabled = false; btn.textContent = old;
-      if (ok) { renderToday(); renderSettings(); alert('已保存'); }
+      if (ok) { renderToday(); renderSettings(); toast('已保存', 'ok'); }
     });
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden) { persistSnapshot(); return; }

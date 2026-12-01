@@ -2,8 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>卡路里计算器</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="卡路里" />
+  <title>卡路里</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%2348d17a'/%3E%3Cstop offset='1' stop-color='%2320a95a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='15' fill='url(%23g)'/%3E%3Ccircle cx='32' cy='32' r='17' fill='none' stroke='%23fff' stroke-opacity='.35' stroke-width='7'/%3E%3Cpath d='M32 15a17 17 0 0 1 16.2 22.1' fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E" />
   <!-- 提前和 Supabase / CDN 建连，并先发一个极小的匿名查询把后端的首请求冷路径
        （实测 ~0.7 s，之后每次 ~60 ms）在 SDK 还在下载时就走掉，不占首屏关键路径。
        anon key 本来就是公开的（见 app.js 顶部），RLS 下这个查询只会返回空数组。 -->
@@ -19,383 +27,459 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20260806a" />
+  <link rel="stylesheet" href="style.css?v=20261201a" />
   <style>
-    /* 会话恢复中遮罩。HTML 默认就显示，确保 first-paint 那一刻就盖住所有界面，
-       app.js 还没跑起来时也阻止用户点登录按钮跟后台 init 的会话恢复并发。
-       直接内联在 head 是为了不用碰 style.css 的缓存——也保证就算 style.css
-       因为缓存策略加载得慢，spinner 和 z-index 也已经生效。
-       颜色硬编码也是同样的考虑：不依赖 CSS 变量是否已经解析。 */
-    #initOverlay { z-index: 200; }
+    /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
+       app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
+       内联在 head、颜色写死，是为了不依赖 style.css 是否已经到达。 */
+    #initOverlay {
+      position: fixed; inset: 0; z-index: 200;
+      display: flex; align-items: center; justify-content: center;
+      background: #f2f2f7;
+    }
+    #initOverlay.hidden { display: none; }
+    #initOverlay .splash { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+    #initOverlay .splash-icon { width: 76px; height: 76px; border-radius: 18px; box-shadow: 0 8px 24px rgba(32, 169, 90, .28); }
     #initOverlay .init-spinner {
-      width: 28px;
-      height: 28px;
-      border: 3px solid #e5e7eb;
-      border-top-color: #10b981;
-      border-radius: 50%;
-      animation: init-spin 0.8s linear infinite;
-      margin: 14px auto 0;
+      width: 22px; height: 22px; border-radius: 50%;
+      border: 2.5px solid rgba(60, 60, 67, .18); border-top-color: rgba(60, 60, 67, .6);
+      animation: init-spin .8s linear infinite;
     }
     @keyframes init-spin { to { transform: rotate(360deg); } }
+    @media (prefers-color-scheme: dark) {
+      #initOverlay { background: #000; }
+      #initOverlay .init-spinner { border-color: rgba(235, 235, 245, .18); border-top-color: rgba(235, 235, 245, .6); }
+    }
   </style>
 </head>
-<body>
-  <!-- 会话恢复中遮罩 — first-paint 起就盖住一切，直到 app.js 走到稳定态
+<body data-tab="today">
+  <!-- 图标集：SF Symbols 风格的线性图标，<svg class="icon"><use href="#i-xxx"/></svg> 引用 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="var(--ring-a)" />
+        <stop offset="1" stop-color="var(--ring-b)" />
+      </linearGradient>
+      <linearGradient id="appIconGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#48d17a" />
+        <stop offset="1" stop-color="#20a95a" />
+      </linearGradient>
+    </defs>
+    <symbol id="i-app" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="url(#appIconGrad)"/><circle cx="32" cy="32" r="17" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="7"/><path d="M32 15a17 17 0 0 1 16.2 22.1" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></symbol>
+    <symbol id="i-fridge" viewBox="0 0 24 24"><path d="M5 6a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6Z"/><path d="M5 10h14"/><path d="M15 6v1.5"/><path d="M15 13v3"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5"/><path d="M12 16V6"/><path d="M17 16v-8"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-xmark" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M18 7v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-4.6-4.6a1.5 1.5 0 0 0-2.1 0L6 20"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="2.5" width="8" height="4" rx="1.2"/><path d="M16 4.5h1.5a2 2 0 0 1 2 2V19a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2H8"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M10 3.5 11.6 8a2 2 0 0 0 1.2 1.2l4.5 1.6-4.5 1.6a2 2 0 0 0-1.2 1.2L10 18.1l-1.6-4.5a2 2 0 0 0-1.2-1.2L2.7 10.8l4.5-1.6A2 2 0 0 0 8.4 8Z"/><path d="M18.5 14.5 19.3 16.7l2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"/></symbol>
+    <symbol id="i-keypad" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+    <symbol id="i-scale" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8.5 9.5a5 5 0 0 1 7 0"/><path d="m12 11 1.5-2"/></symbol>
+    <symbol id="i-cake" viewBox="0 0 24 24"><path d="M4 21v-8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8"/><path d="M4 16c1.3 0 1.7-1 3-1s1.7 1 3 1 1.7-1 3-1 1.7 1 3 1 1.7-1 4-1"/><path d="M2.5 21h19"/><path d="M8 11V8M12 11V8M16 11V8"/><path d="M8 5.2c0-.7.5-1.2 0-2.2-.5 1-1 1.5 0 2.2ZM12 5.2c0-.7.5-1.2 0-2.2-.5 1-1 1.5 0 2.2ZM16 5.2c0-.7.5-1.2 0-2.2-.5 1-1 1.5 0 2.2Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></symbol>
+  </svg>
+
+  <!-- 启动遮罩：first-paint 起就盖住一切，直到 app.js 走到稳定态
        (showLogin / hideLogin) 再藏掉。期间任何点击都被这层吃掉。 -->
-  <div id="initOverlay" class="overlay">
-    <div class="overlay-card">
-      <h2>正在恢复会话</h2>
-      <p class="muted">请稍后…</p>
+  <div id="initOverlay" aria-label="正在恢复会话" role="status">
+    <div class="splash">
+      <svg class="splash-icon" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-app"/></svg>
       <div class="init-spinner" aria-hidden="true"></div>
     </div>
   </div>
 
-  <!-- 登录遮罩 -->
-  <div id="loginOverlay" class="overlay">
-    <div class="overlay-card login-card">
-      <h2>🍎 卡路里计算器</h2>
-      <p class="muted">登录账号开始记录</p>
+  <!-- 登录 -->
+  <div id="loginOverlay" class="overlay login-overlay">
+    <div class="login-card">
+      <svg class="login-icon" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-app"/></svg>
+      <h1 class="login-title">卡路里</h1>
       <form id="loginForm" action="#" method="post" autocomplete="on">
-        <label>用户
-          <select id="loginUser" name="username" autocomplete="username">
-            <option value="cj">🇦🇺 CJ</option>
-            <option value="katrina">🇨🇳 Katrina</option>
-          </select>
-        </label>
-        <label>密码
-          <input type="password" id="loginPassword" name="password" placeholder="密码" autocomplete="current-password" inputmode="numeric" pattern="[0-9]*" />
-        </label>
-        <button class="primary-btn" id="loginBtn" type="submit">登录</button>
+        <select id="loginUser" name="username" autocomplete="username" class="sr-only" aria-label="用户" tabindex="-1">
+          <option value="cj">CJ</option>
+          <option value="katrina">Katrina</option>
+        </select>
+        <div class="segmented login-seg" id="loginSeg" style="--n:2">
+          <button type="button" class="seg active" data-user="cj">CJ</button>
+          <button type="button" class="seg" data-user="katrina">Katrina</button>
+        </div>
+        <input type="password" id="loginPassword" name="password" placeholder="密码" autocomplete="current-password" inputmode="numeric" pattern="[0-9]*" class="login-input" />
+        <button class="primary-btn login-btn" id="loginBtn" type="submit">登录</button>
         <p class="error-text" id="loginError"></p>
       </form>
     </div>
   </div>
 
-  <header class="app-header">
-    <div class="brand">🍎 卡路里计算器<span id="syncBadge" class="sync-badge hidden" aria-live="polite"></span></div>
-    <div class="header-right">
-      <button id="logoutBtn" class="ghost-btn" title="登出">
-        <span id="currentUserBadge">--</span>
-        <span class="caret">⏏</span>
-      </button>
+  <header class="topbar" id="topbar">
+    <div class="topbar-title" aria-hidden="true">
+      <span data-for="today">今日</span><span data-for="fridge">冰箱</span><span data-for="stats">统计</span><span data-for="settings">设置</span>
     </div>
+    <span id="syncBadge" class="sync-badge hidden" aria-live="polite"></span>
+    <button class="circle-btn" id="fridgeAddOpenBtn" type="button" aria-label="添加到冰箱"><svg class="icon"><use href="#i-plus"/></svg></button>
+    <button id="accountBtn" class="account-btn" type="button" aria-label="账号与设置">
+      <svg class="icon"><use href="#i-person"/></svg>
+      <span id="currentUserBadge">--</span>
+    </button>
   </header>
-
-  <nav class="tabs">
-    <button class="tab active" data-tab="today">今日</button>
-    <button class="tab" data-tab="fridge">冰箱</button>
-    <button class="tab" data-tab="stats">统计</button>
-    <button class="tab" data-tab="settings">设置</button>
-  </nav>
 
   <main>
     <!-- 今日 -->
     <section id="tab-today" class="tab-panel active">
-      <div class="goal-banner hidden" id="goalBanner"></div>
-      <div class="date-line" id="dateLine">--</div>
-
-      <div class="summary-card">
-        <div class="summary-row">
-          <div class="summary-item">
-            <div class="label">已摄入</div>
-            <div class="value" id="totalToday">0</div>
-            <div class="unit">大卡</div>
-          </div>
-          <div class="summary-item">
-            <div class="label">剩余</div>
-            <div class="value" id="remaining">0</div>
-            <div class="unit">大卡</div>
-          </div>
-        </div>
-        <div class="progress-wrap">
-          <div class="progress" id="progressBar"></div>
-        </div>
-        <div class="progress-text" id="progressText">0 / 0 大卡</div>
+      <div class="page-head">
+        <div class="eyebrow" id="dateLine">--</div>
+        <h1 class="large-title">今日</h1>
       </div>
 
-      <div class="card breakdown-card">
-        <h3>今日饮食目标</h3>
-        <ul class="breakdown">
-          <li><span class="bd-label">基础代谢</span><span class="bd-val" id="bdBmr">--</span></li>
-          <li class="add">
-            <div class="bd-row">
-              <span class="bd-label">＋ 计划运动</span>
-              <span class="bd-val bd-editable">
-                <input type="number" id="bdExerciseInput" inputmode="decimal" min="0" step="50" />
-              </span>
+      <div class="card summary-card">
+        <div class="summary-top">
+          <div class="ring-wrap">
+            <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="ring-track" cx="60" cy="60" r="50" />
+              <circle class="ring-fill" id="progressBar" cx="60" cy="60" r="50" pathLength="100" />
+            </svg>
+            <div class="ring-center">
+              <div class="ring-value num" id="remaining">0</div>
+              <div class="ring-label" id="remainingLabel">剩余</div>
             </div>
-            <p class="muted hint-line">点击数字可修改今日运动量，仅影响今天。</p>
-          </li>
-          <li class="sub"><span class="bd-label">− 热量缺口</span><span class="bd-val" id="bdDeficit">--</span></li>
-          <li class="total"><span class="bd-label">＝ 饮食目标</span><span class="bd-val" id="bdTarget">--</span></li>
-        </ul>
+          </div>
+          <div class="summary-side">
+            <div class="stat">
+              <div class="stat-label">已摄入</div>
+              <div class="stat-value num"><span id="totalToday">0</span><small>大卡</small></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">目标</div>
+              <div class="stat-value num target"><span id="bdTarget">--</span><small>大卡</small></div>
+            </div>
+          </div>
+        </div>
+        <div class="equation">
+          <div class="eq-item">
+            <span class="eq-label">基础代谢</span>
+            <span class="eq-val num" id="bdBmr">--</span>
+          </div>
+          <span class="eq-op">+</span>
+          <label class="eq-item eq-edit">
+            <span class="eq-label">运动</span>
+            <input class="num" type="number" id="bdExerciseInput" inputmode="decimal" min="0" step="50" aria-label="今日运动消耗" />
+          </label>
+          <span class="eq-op">−</span>
+          <div class="eq-item">
+            <span class="eq-label">缺口</span>
+            <span class="eq-val num" id="bdDeficit">--</span>
+          </div>
+        </div>
       </div>
 
-      <div id="lastEntryToast" class="last-entry hidden"></div>
+      <div class="card goal-card hidden" id="goalBanner"></div>
 
-      <div class="card">
-        <h3>添加食物</h3>
-        <div class="mode-switch">
-          <button class="mode-btn active" data-mode="fridge">从冰箱选择</button>
-          <button class="mode-btn" data-mode="ai">AI 估算</button>
-          <button class="mode-btn" data-mode="direct">直接输入</button>
-          <button class="mode-btn" data-mode="quantity">按重量/体积</button>
+      <div class="card add-card">
+        <h2 class="card-title">添加食物</h2>
+        <div class="segmented" style="--n:4">
+          <button class="mode-btn seg active" data-mode="fridge">冰箱</button>
+          <button class="mode-btn seg" data-mode="ai">AI 估算</button>
+          <button class="mode-btn seg" data-mode="direct">热量</button>
+          <button class="mode-btn seg" data-mode="quantity">按重量</button>
         </div>
 
         <div class="mode-panel" id="mode-fridge">
-          <label>选择食物
-            <select id="q_fridge_item">
-              <option value="">（冰箱里没有食物）</option>
-            </select>
-          </label>
-          <div class="fridge-pick-info muted" id="q_fridge_info">先选一项冰箱里的食物</div>
-          <div class="row">
-            <label class="flex">摄入量
+          <select id="q_fridge_item" class="sr-only" aria-label="冰箱里的食物" tabindex="-1">
+            <option value="">（冰箱里没有食物）</option>
+          </select>
+          <div class="chips" id="q_fridge_chips"></div>
+          <div class="pick-meta" id="q_fridge_info"></div>
+          <div class="form-group">
+            <label class="field">
+              <span class="field-label">摄入量</span>
               <input type="number" id="q_fridge_amount" inputmode="decimal" placeholder="1" />
+              <span class="field-unit" id="q_fridge_unit">克</span>
             </label>
-            <span class="kcal-suffix" id="q_fridge_unit">克</span>
           </div>
-          <div class="preview" id="fridge_preview">≈ 0 大卡</div>
-          <button class="primary-btn" id="addFridgeEntryBtn">添加</button>
+          <div class="action-row">
+            <div class="preview num" id="fridge_preview">≈ 0 大卡</div>
+            <button class="primary-btn" id="addFridgeEntryBtn">添加</button>
+          </div>
         </div>
 
         <div class="mode-panel hidden" id="mode-direct">
-          <label>食物名称 <span class="optional">（选填）</span>
-            <input type="text" id="d_name" />
-          </label>
-          <div class="row">
-            <label class="flex">数值
-              <input type="number" id="d_amount" inputmode="decimal" />
+          <div class="form-group">
+            <label class="field">
+              <span class="field-label">名称</span>
+              <input type="text" id="d_name" placeholder="选填" />
             </label>
-            <label>单位
-              <select id="d_unit">
-                <option value="kcal">大卡 (kcal)</option>
-                <option value="kj">千焦 (kJ)</option>
+            <label class="field">
+              <span class="field-label">热量</span>
+              <input type="number" id="d_amount" inputmode="decimal" placeholder="0" />
+              <select id="d_unit" class="unit-select" aria-label="单位">
+                <option value="kcal">大卡</option>
+                <option value="kj">千焦</option>
               </select>
             </label>
           </div>
-          <button class="primary-btn" id="addDirectBtn">添加</button>
+          <div class="action-row">
+            <div class="preview"></div>
+            <button class="primary-btn" id="addDirectBtn">添加</button>
+          </div>
         </div>
 
         <div class="mode-panel hidden" id="mode-quantity">
-          <label>食物名称 <span class="optional">（选填）</span>
-            <input type="text" id="q_name" />
-          </label>
-          <div class="row">
-            <label class="flex">摄入量
-              <input type="number" id="q_amount" inputmode="decimal" />
+          <div class="form-group">
+            <label class="field">
+              <span class="field-label">名称</span>
+              <input type="text" id="q_name" placeholder="选填" />
             </label>
-            <label>单位
-              <select id="q_unit">
-                <option value="g">克 (g)</option>
-                <option value="ml">毫升 (ml)</option>
+            <label class="field">
+              <span class="field-label">摄入量</span>
+              <input type="number" id="q_amount" inputmode="decimal" placeholder="0" />
+              <select id="q_unit" class="unit-select" aria-label="单位">
+                <option value="g">克</option>
+                <option value="ml">毫升</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">每 100 <span id="q_per_unit">克</span></span>
+              <input type="number" id="q_per100" inputmode="decimal" placeholder="0" />
+              <select id="q_energy_unit" class="unit-select" aria-label="能量单位">
+                <option value="kcal">大卡</option>
+                <option value="kj">千焦</option>
               </select>
             </label>
           </div>
-          <div class="row">
-            <label class="flex">每 100 <span id="q_per_unit">克</span> 含
-              <input type="number" id="q_per100" inputmode="decimal" />
-            </label>
-            <label>单位
-              <select id="q_energy_unit">
-                <option value="kcal">大卡 (kcal)</option>
-                <option value="kj">千焦 (kJ)</option>
-              </select>
-            </label>
+          <div class="action-row">
+            <div class="preview num" id="q_preview">≈ 0 大卡</div>
+            <button class="primary-btn" id="addQuantityBtn">添加</button>
           </div>
-          <div class="preview" id="q_preview">≈ 0 大卡</div>
-          <button class="primary-btn" id="addQuantityBtn">添加</button>
         </div>
 
         <div class="mode-panel hidden" id="mode-ai">
-          <label>食物描述
-            <input type="text" id="ai_description" placeholder="如：两个鸡腿，50g 巴沙鱼，一些蘑菇" />
-          </label>
-          <div class="ai-image-input">
-            <div class="ai-image-actions">
-              <button type="button" class="ghost-btn" id="aiPickImageBtn">📷 从相册/图库</button>
-              <button type="button" class="ghost-btn" id="aiPasteImageBtn">📋 从剪贴板</button>
-            </div>
-            <input type="file" id="ai_image_file" accept="image/*" multiple hidden />
-            <div class="ai-thumbs" id="ai_thumbs"></div>
-            <p class="muted ai-image-hint">可选：选择食物图片，或直接 Ctrl/⌘+V 粘贴图片，配合文字一起估算</p>
+          <div class="compose">
+            <input type="text" id="ai_description" placeholder="两个鸡腿，50g 巴沙鱼…" enterkeyhint="go" autocomplete="off" />
+            <button type="button" class="icon-btn" id="aiPickImageBtn" aria-label="从相册选择图片" title="从相册选择"><svg class="icon"><use href="#i-photo"/></svg></button>
+            <button type="button" class="icon-btn" id="aiPasteImageBtn" aria-label="粘贴剪贴板图片" title="从剪贴板粘贴"><svg class="icon"><use href="#i-clipboard"/></svg></button>
           </div>
-          <button class="secondary-btn full-width" id="estimateBtn">AI 估算</button>
-          <p class="ai-error error-text hidden" id="ai_error"></p>
+          <input type="file" id="ai_image_file" accept="image/*" multiple hidden />
+          <div class="ai-thumbs" id="ai_thumbs"></div>
+          <button class="tinted-btn full sparkle" id="estimateBtn">估算</button>
+          <p class="ai-error hidden" id="ai_error"></p>
           <div class="ai-result hidden" id="ai_result">
             <ul class="ai-items" id="ai_items"></ul>
-            <div class="ai-result-row ai-total hidden" id="ai_total">
-              <div class="ai-result-name">合计</div>
-              <div class="ai-result-kcal"><span id="ai_kcal">--</span> 大卡</div>
+            <div class="ai-total hidden" id="ai_total">
+              <span>合计</span>
+              <span class="num"><span id="ai_kcal">--</span> 大卡</span>
             </div>
-            <p class="muted ai-hint">AI 估算值，仅供参考</p>
-            <details class="ai-reasoning hidden" id="ai_reasoning" open>
-              <summary>模型推理 · <span id="ai_model">--</span></summary>
+            <details class="ai-reasoning hidden" id="ai_reasoning">
+              <summary>推理过程<span class="model-tag" id="ai_model">--</span></summary>
               <div class="ai-reasoning-body" id="ai_reasoning_text"></div>
             </details>
           </div>
-          <button class="primary-btn hidden" id="addAiBtn">添加</button>
+          <button class="primary-btn full hidden" id="addAiBtn">添加</button>
         </div>
       </div>
 
-      <div class="card">
-        <h3>今日记录</h3>
+      <div class="card list-card">
+        <h2 class="card-title">记录</h2>
         <ul class="entry-list" id="entryList">
-          <li class="empty">还没有记录，添加第一项吧</li>
+          <li class="empty">还没有记录</li>
         </ul>
       </div>
 
-      <button id="cheatToggleBtn" class="cheat-btn" type="button">🍰 标记为放纵日</button>
+      <div class="card list-card">
+        <button id="cheatToggleBtn" class="row-btn cheat-btn" type="button" aria-pressed="false">
+          <span class="row-icon"><svg class="icon"><use href="#i-cake"/></svg></span>
+          <span class="row-text">放纵日</span>
+          <span class="switch" aria-hidden="true"></span>
+        </button>
+      </div>
     </section>
 
     <!-- 冰箱 -->
     <section id="tab-fridge" class="tab-panel">
-      <div class="card">
-        <h3 id="fridgeFormTitle">添加到冰箱</h3>
-        <label>食物名称
-          <input type="text" id="f_name" />
-        </label>
-        <div class="row">
-          <label class="flex">热量
-            <input type="number" id="f_kcal" inputmode="decimal" />
-          </label>
-          <label>单位
-            <select id="f_unit">
-              <option value="kj">千焦 (kJ)</option>
-              <option value="kcal">大卡 (kcal)</option>
-            </select>
-          </label>
-        </div>
-        <label>计量方式
-          <select id="f_basis">
-            <option value="per_serving">每份</option>
-            <option value="per_100g">每 100 克 / 毫升</option>
-          </select>
-        </label>
-        <label id="f_volume_label"><span id="f_volume_title">余量追踪</span> <span class="optional" id="f_volume_hint">（选填：一包总份数，如 10 片装面包填 10，吃完自动归零）</span>
-          <input type="number" id="f_volume" inputmode="decimal" placeholder="不追踪则留空" />
-        </label>
-        <label>过期日期 <span class="optional">（选填）</span>
-          <input type="date" id="f_expiry" />
-        </label>
-        <div class="btn-row">
-          <button class="primary-btn" id="addFridgeBtn">添加</button>
-          <button class="secondary-btn hidden" id="cancelFridgeEditBtn">取消</button>
-        </div>
+      <div class="page-head">
+        <h1 class="large-title">冰箱</h1>
       </div>
-
-      <div class="card">
-        <h3>我的冰箱</h3>
+      <div class="card list-card">
         <ul class="fridge-list" id="fridgeList">
-          <li class="empty">冰箱还是空的，先添加一项吧</li>
+          <li class="empty">冰箱是空的</li>
         </ul>
       </div>
     </section>
 
     <!-- 统计 -->
     <section id="tab-stats" class="tab-panel">
-      <div class="card">
-        <div class="stats-header">
-          <h3>历史统计</h3>
-          <div class="range-switch">
-            <button class="range-btn active" data-range="week">最近 7 天</button>
-            <button class="range-btn" data-range="biweek">最近 14 天</button>
-          </div>
-        </div>
-        <div class="stats-summary" id="statsSummary"></div>
+      <div class="page-head">
+        <h1 class="large-title">统计</h1>
+      </div>
+      <div class="segmented range-seg" style="--n:2">
+        <button class="range-btn seg active" data-range="week">7 天</button>
+        <button class="range-btn seg" data-range="biweek">14 天</button>
+      </div>
+      <div class="stats-summary" id="statsSummary"></div>
+      <div class="card chart-card">
+        <div class="chart-legend"><span class="lg under">缺口</span><span class="lg over">超出</span></div>
         <div class="chart" id="chart"></div>
+      </div>
+      <div class="card list-card">
         <ul class="history-list" id="historyList"></ul>
       </div>
     </section>
 
     <!-- 设置 -->
     <section id="tab-settings" class="tab-panel">
-      <div class="card">
-        <h3>每日热量缺口</h3>
-        <p class="muted">目标每天比消耗少摄入多少大卡（用于减脂）。</p>
-        <div class="row">
-          <label class="flex">
+      <div class="page-head">
+        <h1 class="large-title">设置</h1>
+      </div>
+
+      <h2 class="group-title">热量缺口</h2>
+      <div class="card list-card">
+        <div class="form-group flat">
+          <label class="field">
+            <span class="field-label">每日缺口</span>
             <input type="number" id="deficitInput" inputmode="decimal" />
+            <span class="field-unit">大卡</span>
           </label>
-          <span class="kcal-suffix">大卡</span>
         </div>
-        <button class="primary-btn" id="saveDeficitBtn">保存</button>
+        <button class="row-btn tint" id="saveDeficitBtn">保存</button>
       </div>
 
-      <div class="card">
-        <h3>体重目标</h3>
-        <p class="muted">主页按 7700 大卡 ≈ 1 kg 估算距离目标体重还需的热量缺口，并从设定当前体重那天起按每日记录自动扣减（盈余日会加回去）。更新当前体重会从当天重新起算。</p>
-        <div class="row">
-          <label class="flex">当前体重
+      <h2 class="group-title">体重</h2>
+      <div class="card list-card">
+        <div class="form-group flat">
+          <label class="field">
+            <span class="field-label">当前</span>
             <input type="number" id="weightCurrentInput" inputmode="decimal" step="0.1" min="0" />
+            <span class="field-unit">kg</span>
           </label>
-          <span class="kcal-suffix">kg</span>
-        </div>
-        <div class="row">
-          <label class="flex">目标体重
+          <label class="field">
+            <span class="field-label">目标</span>
             <input type="number" id="weightTargetInput" inputmode="decimal" step="0.1" min="0" />
+            <span class="field-unit">kg</span>
           </label>
-          <span class="kcal-suffix">kg</span>
         </div>
-        <button class="primary-btn" id="saveWeightBtn">保存</button>
+        <button class="row-btn tint" id="saveWeightBtn">保存</button>
       </div>
 
-      <div class="card">
-        <h3>身体数据</h3>
-        <p class="muted" id="settingsBodyInfo">--</p>
+      <h2 class="group-title">身体数据</h2>
+      <div class="card list-card">
+        <div class="metrics" id="settingsBodyInfo"></div>
         <ul class="breakdown">
-          <li><span class="bd-label">基础代谢 (BMR)</span><span class="bd-val" id="settingsBmr">--</span></li>
-          <li class="add"><span class="bd-label">＋ 计划运动</span><span class="bd-val" id="settingsExercise">--</span></li>
-          <li class="sub"><span class="bd-label">− 热量缺口</span><span class="bd-val" id="settingsDeficit">--</span></li>
-          <li class="total"><span class="bd-label">＝ 饮食目标</span><span class="bd-val" id="settingsTarget">--</span></li>
+                    <li><span class="bd-label">基础代谢</span><span class="bd-val" id="settingsBmr">--</span></li>
+          <li><span class="bd-label">计划运动</span><span class="bd-val" id="settingsExercise">--</span></li>
+          <li><span class="bd-label">热量缺口</span><span class="bd-val" id="settingsDeficit">--</span></li>
+          <li class="total"><span class="bd-label">饮食目标</span><span class="bd-val" id="settingsTarget">--</span></li>
         </ul>
       </div>
 
-      <div class="card">
-        <h3>当前账号</h3>
-        <div class="user-name-line" id="settingsUserName">--</div>
-        <button class="secondary-btn" id="settingsLogoutBtn">登出</button>
+      <h2 class="group-title">账号</h2>
+      <div class="card list-card">
+        <div class="account-row">
+          <span class="account-avatar"><svg class="icon"><use href="#i-person"/></svg></span>
+          <span id="settingsUserName">--</span>
+        </div>
+        <button class="row-btn danger" id="settingsLogoutBtn">退出登录</button>
       </div>
     </section>
   </main>
 
-  <!-- 往日详情 / 编辑弹窗 — 在统计页点柱状图或历史条目打开 -->
-  <div id="dayDetailOverlay" class="overlay hidden">
-    <div class="overlay-card day-detail-card">
-      <button class="modal-close" id="dayDetailClose" type="button" aria-label="关闭">×</button>
-      <h2 id="dayDetailDate">--</h2>
-      <div class="day-detail-summary stats-summary" id="dayDetailSummary"></div>
+  <nav class="tabbar" aria-label="主导航">
+    <button class="tab active" data-tab="today"><svg class="icon"><use href="#i-flame"/></svg><span>今日</span></button>
+    <button class="tab" data-tab="fridge"><svg class="icon"><use href="#i-fridge"/></svg><span>冰箱</span></button>
+    <button class="tab" data-tab="stats"><svg class="icon"><use href="#i-chart"/></svg><span>统计</span></button>
+    <button class="tab" data-tab="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span></button>
+  </nav>
 
-      <label class="cheat-row">
-        <input type="checkbox" id="dayDetailCheat" />
-        <span>标记为放纵日（不计入统计）</span>
-      </label>
+  <div id="lastEntryToast" class="toast hidden" role="status" aria-live="polite"></div>
 
-      <div class="day-detail-ex">
-        <span class="bd-label">运动量</span>
-        <input type="number" id="dayDetailExercise" inputmode="decimal" min="0" step="50" />
-        <span class="kcal-suffix">大卡</span>
+  <!-- 冰箱条目：添加 / 编辑 -->
+  <div id="fridgeSheet" class="overlay sheet-overlay hidden">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="fridgeFormTitle">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <button class="text-btn" id="cancelFridgeEditBtn" type="button">取消</button>
+        <h2 id="fridgeFormTitle">添加到冰箱</h2>
+        <button class="text-btn strong" id="addFridgeBtn" type="button">添加</button>
       </div>
-      <p class="muted day-detail-ex-hint" id="dayDetailExHint"></p>
+      <div class="form-group">
+        <label class="field">
+          <span class="field-label">名称</span>
+          <input type="text" id="f_name" placeholder="必填" />
+        </label>
+        <label class="field">
+          <span class="field-label">热量</span>
+          <input type="number" id="f_kcal" inputmode="decimal" placeholder="0" />
+          <select id="f_unit" class="unit-select" aria-label="单位">
+            <option value="kj">千焦</option>
+            <option value="kcal">大卡</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">计量</span>
+          <select id="f_basis" class="value-select">
+            <option value="per_serving">每份</option>
+            <option value="per_100g">每 100 克</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="field" id="f_volume_label">
+          <span class="field-label" id="f_volume_title">余量追踪</span>
+          <input type="number" id="f_volume" inputmode="decimal" placeholder="一包几份，选填" />
+        </label>
+        <label class="field">
+          <span class="field-label">过期日期</span>
+          <input type="date" id="f_expiry" />
+        </label>
+      </div>
+    </div>
+  </div>
 
-      <h3>摄入记录</h3>
-      <ul class="entry-list day-detail-entries" id="dayDetailEntries"></ul>
+  <!-- 往日详情 / 编辑：在统计页点柱子或历史条目打开 -->
+  <div id="dayDetailOverlay" class="overlay sheet-overlay hidden">
+    <div class="sheet day-detail-card" role="dialog" aria-modal="true" aria-labelledby="dayDetailDate">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2 id="dayDetailDate">--</h2>
+        <button class="close-btn" id="dayDetailClose" type="button" aria-label="关闭"><svg class="icon"><use href="#i-xmark"/></svg></button>
+      </div>
+      <div class="stats-summary three" id="dayDetailSummary"></div>
 
-      <div class="day-detail-add">
-        <input type="text" id="dayDetailAddName" placeholder="名称（选填）" />
+      <div class="form-group">
+        <label class="field">
+          <span class="field-label">放纵日</span>
+          <input type="checkbox" id="dayDetailCheat" class="switch-input" />
+        </label>
+        <label class="field">
+          <span class="field-label">运动</span>
+          <input type="number" id="dayDetailExercise" inputmode="decimal" min="0" step="50" />
+          <span class="field-unit">大卡</span>
+        </label>
+      </div>
+      <p class="field-foot" id="dayDetailExHint"></p>
+
+      <h3 class="group-title">摄入</h3>
+      <div class="form-group list">
+        <ul class="entry-list day-detail-entries" id="dayDetailEntries"></ul>
+      </div>
+
+      <div class="add-row">
+        <input type="text" id="dayDetailAddName" placeholder="名称" />
         <input type="number" id="dayDetailAddKcal" inputmode="decimal" placeholder="大卡" />
-        <button class="secondary-btn" id="dayDetailAddBtn" type="button">补录</button>
+        <button class="tinted-btn" id="dayDetailAddBtn" type="button">补录</button>
       </div>
     </div>
   </div>
 
   <!-- SDK 固定到具体版本：@2 会在没有任何 commit 的情况下悄悄升级，行为跟着变（authLock 就是这么过时的）。升级时同步看 release notes。 -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
-  <!-- app.js 后面的 ?v= 是用来绕过 GitHub Pages + 浏览器磁盘缓存的。
-       GH Pages 不发严格的 Cache-Control，浏览器会用启发式缓存策略，
-       第二次打开常常直接读磁盘里的老 app.js，让线上 fix 看起来"没生效"。
-       每次 app.js 有实质性改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261020b"></script>
-  <script src="pig.js?v=20260707f"></script>
+  <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
+       第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
+  <script src="app.js?v=20261201a"></script>
+  <script src="pig.js?v=20261201a" defer></script>
 </body>
 </html>

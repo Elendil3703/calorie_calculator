@@ -57,8 +57,9 @@
     inner.className = 'pig-inner';
     if (src) {
       const img = document.createElement('img');
-      img.src = src;
+      img.dataset.src = src; // 轮到它出场前才加载，不和首屏抢带宽
       img.alt = '小猪';
+      img.decoding = 'async';
       inner.appendChild(img);
     } else {
       inner.textContent = '🐷';
@@ -75,6 +76,13 @@
   function round() {
     const el = sprites[turn];
     turn = (turn + 1) % sprites.length;
+    const img = el.querySelector('img[data-src]');
+    if (img) {
+      img.src = img.dataset.src;
+      img.removeAttribute('data-src');
+      // 图片还没解码好就先等它，免得探出一只空框
+      if (!img.complete) { img.addEventListener('load', round.bind(null), { once: true }); turn = (turn + sprites.length - 1) % sprites.length; return; }
+    }
 
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -109,5 +117,6 @@
     }, rand(3200, 5500));
   }
 
-  setTimeout(round, 1500);
+  // 等页面加载完、浏览器空闲时再开始
+  window.addEventListener('load', () => setTimeout(round, 2500), { once: true });
 })();
