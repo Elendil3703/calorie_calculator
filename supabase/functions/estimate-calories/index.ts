@@ -15,7 +15,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY')!;
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
-const MODEL = 'claude-opus-4-8';
+const MODEL = 'claude-opus-5-5';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -26,7 +26,7 @@ const corsHeaders = {
 const SYSTEM_PROMPT = `你是一个营养估算助手。用户用中文描述吃了什么，可能是单项也可能是多项食物（例如「一碗米饭」、「两个鸡腿，50g 巴沙鱼，一些蘑菇」、「一份红烧肉配米饭」），也可能附带食物照片。你需要把吃的东西按每一项独立食物拆开，分别估算每一项的大卡数。如果用户提供了图片，先识别图片里的食物，再结合用户的文字一起估算。
 
 请按以下两步输出：
-第一步：用中文写一段简要说明（推理过程），逐项讲清楚你是怎么估的——识别到的每一项食物、采用的份量假设、用到的 kcal/100g 或单位热量、以及最终大卡的算法。这段说明里不要出现大括号 { 或 }。
+第一步：用中文写一段简要的估算依据，逐项讲清楚你是怎么估的——识别到的每一项食物、采用的份量假设、用到的 kcal/100g 或单位热量、以及最终大卡的算法。这段说明里不要出现大括号 { 或 }。
 第二步：另起一行，只输出一个 JSON 对象，这一行之后不要再有任何文字。
 
 JSON 严格按以下规则：
@@ -97,12 +97,18 @@ serve(async (req) => {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_API_KEY,
         'anthropic-version': '2023-06-01',
+        // 被安全分类器拒绝时，服务端自动换 Anthropic 推荐的备用模型重跑（按拒绝类别选）。
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
       },
       body: JSON.stringify({
         model: MODEL,
-        // 现在要求模型先写推理再给 JSON，篇幅比纯 JSON 长不少；
-        // 1500 给推理 + ~15 项 JSON 留足余量。
-        max_tokens: 1500,
+        // Opus 5.5 的思考一直开着，关不掉，思考用掉的 token 也算在 max_tokens 里。
+        // 原来的 1500 只够「估算依据 + JSON」，这里给思考留足余量。
+        max_tokens: 16000,
+        // effort 控制思考多少，也就决定了等多久。Opus 4.8 时这条路是不思考的，
+        // 先用 low 让手机上等待时间接近原来；估得不准再调到 medium（Opus 5.5 的默认值）。
+        output_config: { effort: 'low' },
+        fallbacks: 'default',
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: userContent }],
       }),
@@ -118,13 +124,23 @@ serve(async (req) => {
     }
 
     const claudeData = await claudeResponse.json();
-    const text = claudeData?.content?.[0]?.text ?? '';
+    // 备用模型也拒绝了，content 是空的或只有半截，不能当结果用。
+    if (claudeData?.stop_reason === 'refusal') {
+      const category = claudeData?.stop_details?.category ?? 'unknown';
+      console.error('Refused:', category);
+      return json({ error: 'AI 拒绝了这次估算，换个描述试试', detail: `refusal: ${category}` }, 502);
+    }
+    // 回答开头会先有 thinking 块（默认不带文字），不能再按位置取 content[0]，
+    // 要把所有 text 块拼起来。
+    type Block = { type?: string; text?: string };
+    const blocks: Block[] = Array.isArray(claudeData?.content) ? claudeData.content : [];
+    const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n').trim();
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) {
-      console.error('No JSON in response:', text);
+      console.error('No JSON in response:', claudeData?.stop_reason, text);
       return json({
         error: 'AI 返回格式异常',
-        detail: `raw: ${text.slice(0, 500)}`,
+        detail: `stop_reason: ${claudeData?.stop_reason} | raw: ${text.slice(0, 500)}`,
       }, 502);
     }
 
@@ -169,9 +185,10 @@ serve(async (req) => {
       }, 502);
     }
 
-    // 把 JSON 那段从回答里抠掉，剩下的就是模型的推理说明；前端展示「用了哪个模型 + 它怎么算的」。
+    // 把 JSON 那段从回答里抠掉，剩下的就是模型写的估算依据；前端展示「用了哪个模型 + 它怎么算的」。
+    // 模型名取实际回答的那个：触发备用模型时它和 MODEL 不一样。
     const reasoning = text.replace(match[0], '').trim();
-    return json({ items, model: MODEL, reasoning, raw: text });
+    return json({ items, model: claudeData?.model || MODEL, reasoning, raw: text });
   } catch (e) {
     console.error('Unhandled error:', e);
     const err = e as Error;
