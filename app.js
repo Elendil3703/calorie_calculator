@@ -1353,8 +1353,10 @@
     updateFridgePickerInfo();
     updateFridgePreview();
   }
-  // 「从冰箱选择」用一排可横滑的胶囊代替下拉框。#q_fridge_item 这个 <select>
-  // 仍然是唯一的数据源（视觉隐藏），胶囊只负责改它的值并派发 change。
+  // 「从冰箱选择」：上面一行是最常用的几个胶囊，一点就选；下面的 #q_fridge_item 下拉框
+  // 列出全部食物，弹出系统选择器，食物多的时候比横滑找快。下拉框是唯一的数据源，
+  // 胶囊只负责改它的值并派发 change。
+  const FRIDGE_CHIP_COUNT = 6;
   // 从冰箱添加的记录 detail 都以「来自冰箱」结尾，按食物名累计次数和最近一次日期。
   function countFridgeUse(acc, row) {
     if (!row || !row.name || !/来自冰箱$/.test(row.detail || '')) return;
@@ -1377,14 +1379,8 @@
     const wrap = $('#q_fridge_chips');
     if (!wrap) return;
     wrap.innerHTML = '';
-    if (fridgeItems.length === 0) {
-      const p = document.createElement('div');
-      p.className = 'chips-empty';
-      p.textContent = '冰箱是空的';
-      wrap.appendChild(p);
-      return;
-    }
-    for (const item of fridgeItemsByUse()) {
+    // 冰箱空着时下拉框会写「冰箱里没有食物」，这里留空，CSS 把整行收起来。
+    for (const item of fridgeItemsByUse().slice(0, FRIDGE_CHIP_COUNT)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'chip';
@@ -1953,6 +1949,8 @@
     $('#f_basis').value = 'per_serving';
     $('#f_volume').value = '';
     $('#f_expiry').value = '';
+    syncSegSelect($('#f_unit'));
+    syncSegSelect($('#f_basis'));
     updateVolumeFieldVisibility();
   }
   function enterFridgeEdit(item) {
@@ -1967,6 +1965,8 @@
     $('#f_basis').value = item.basis;
     const vol = volumeInfo(item);
     $('#f_volume').value = vol ? round1(vol.total) : '';
+    syncSegSelect($('#f_unit'));
+    syncSegSelect($('#f_basis'));
     updateVolumeFieldVisibility();
     $('#f_expiry').value = item.expiry_date || '';
   }
@@ -2272,6 +2272,50 @@
     }
   }
 
+  // 只有两三个选项的下拉框（千焦/大卡、克/毫升、每份/每 100 克）换成小分段按钮。
+  // 原因：手机上输完数字、键盘还开着时去点下拉框，输入框失焦、键盘收起，可视区域突然变高，
+  // 贴底的冰箱弹层跟着往下掉，系统菜单又按旧位置弹出，看起来就是「跳一下」。
+  // 分段按钮按下时 preventDefault 掉 mousedown，焦点留在输入框，键盘不动，布局也不动。
+  // <select> 留着当数据源（视觉隐藏），读写 .value 的老代码都不用改；
+  // 代码里直接改 .value 不会触发 change，改完要调一次 syncSegSelect。
+  function segSelect(sel) {
+    const seg = document.createElement('div');
+    seg.className = 'segmented mini';
+    seg.style.setProperty('--n', sel.options.length);
+    seg.setAttribute('role', 'group');
+    const name = sel.getAttribute('aria-label');
+    if (name) seg.setAttribute('aria-label', name);
+    for (const opt of Array.from(sel.options)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'seg';
+      b.textContent = opt.textContent;
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => {
+        if (sel.value === opt.value) return;
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      seg.appendChild(b);
+    }
+    sel.classList.add('sr-only');
+    sel.tabIndex = -1;
+    sel.after(seg);
+    sel._seg = seg;
+    sel.addEventListener('change', () => syncSegSelect(sel));
+    syncSegSelect(sel);
+  }
+  function syncSegSelect(sel) {
+    const seg = sel._seg;
+    if (!seg) return;
+    const i = sel.selectedIndex;
+    seg.style.setProperty('--i', i);
+    Array.from(seg.children).forEach((b, j) => {
+      b.classList.toggle('active', j === i);
+      b.setAttribute('aria-pressed', j === i ? 'true' : 'false');
+    });
+  }
+
   // ---------- Setup events ----------
   // 分段控件的滑块：--i 是选中项的下标，CSS 负责动画。
   function moveSegThumb(btn) {
@@ -2293,6 +2337,7 @@
     if (name === 'stats') renderStats();
   }
   function setupEvents() {
+    ['f_unit', 'f_basis', 'd_unit', 'q_unit', 'q_energy_unit'].forEach(id => segSelect($('#' + id)));
     $('#loginForm').addEventListener('submit', (e) => {
       e.preventDefault();
       handleLogin();

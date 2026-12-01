@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261201a" />
+  <link rel="stylesheet" href="style.css?v=20261201b" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -190,18 +190,21 @@
         </div>
 
         <div class="mode-panel" id="mode-fridge">
-          <select id="q_fridge_item" class="sr-only" aria-label="冰箱里的食物" tabindex="-1">
-            <option value="">（冰箱里没有食物）</option>
-          </select>
-          <div class="chips" id="q_fridge_chips"></div>
-          <div class="pick-meta" id="q_fridge_info"></div>
+          <div class="chips" id="q_fridge_chips" aria-label="常用"></div>
           <div class="form-group">
+            <label class="field">
+              <span class="field-label">食物</span>
+              <select id="q_fridge_item" class="value-select grow">
+                <option value="">（冰箱里没有食物）</option>
+              </select>
+            </label>
             <label class="field">
               <span class="field-label">摄入量</span>
               <input type="number" id="q_fridge_amount" inputmode="decimal" placeholder="1" />
               <span class="field-unit" id="q_fridge_unit">克</span>
             </label>
           </div>
+          <div class="pick-meta" id="q_fridge_info"></div>
           <div class="action-row">
             <div class="preview num" id="fridge_preview">≈ 0 大卡</div>
             <button class="primary-btn" id="addFridgeEntryBtn">添加</button>
@@ -418,13 +421,13 @@
             <option value="kcal">大卡</option>
           </select>
         </label>
-        <label class="field">
+        <div class="field">
           <span class="field-label">计量</span>
-          <select id="f_basis" class="value-select">
+          <select id="f_basis" class="value-select" aria-label="计量">
             <option value="per_serving">每份</option>
             <option value="per_100g">每 100 克</option>
           </select>
-        </label>
+        </div>
       </div>
       <div class="form-group">
         <label class="field" id="f_volume_label">
@@ -479,7 +482,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261201b"></script>
+  <script src="app.js?v=20261201c"></script>
   <script src="pig.js?v=20261201a" defer></script>
 </body>
 </html>

@@ -519,6 +519,17 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   outline: none;
 }
 .value-select { margin-left: auto; text-align: right; text-align-last: right; }
+.value-select.grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 表单行里的小分段按钮（替代两个选项的下拉框，点它不会收起键盘） */
+.segmented.mini { flex: none; margin: 0 0 0 auto; padding: 2px; }
+.segmented.mini::before { top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--n)); }
+.segmented.mini .seg { height: 28px; padding: 0 9px; font-size: 14px; color: var(--label-2); }
+.segmented.mini .seg.active { color: var(--label); }
+@media (max-width: 359px) {
+  .field { padding: 0 12px; gap: 8px; }
+  .segmented.mini .seg { padding: 0 6px; font-size: 13px; }
+}
 .unit-select option, .value-select option { color: initial; }
 
 .switch-input {
@@ -703,22 +714,19 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   padding-left: 4px;
 }
 
+/* 首页只放最常用的几个，换行排，不用横滑 */
 .chips {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
-  margin: 0 -18px 12px;
-  padding: 2px 18px;
-  scroll-snap-type: x proximity;
-  scroll-padding: 0 18px;
-  scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+  margin: 0 0 12px;
 }
-.chips::-webkit-scrollbar { display: none; }
+.chips:empty { display: none; }
 .chip {
   flex: none;
-  scroll-snap-align: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   height: 36px;
   padding: 0 15px;
   border-radius: 999px;
@@ -728,7 +736,6 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   white-space: nowrap;
 }
 .chip.active { background: var(--green); color: #fff; font-weight: 600; }
-.chips-empty { font-size: 15px; color: var(--label-2); padding: 8px 0; }
 .pick-meta {
   display: none;
   font-size: 13px;
