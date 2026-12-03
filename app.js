@@ -1876,9 +1876,8 @@
     }
     btn.disabled = true; const old = btn.textContent; btn.textContent = '添加中…';
     const entry = await addEntry(payload);
-    btn.disabled = false; btn.textContent = old;
+    let volNote = '';
     if (entry) {
-      let volNote = '';
       if (vol) {
         // 累加进度；达到总量取模归零（超出的部分算进下一瓶）。
         let newUsed = round1(vol.used + round1(amount));
@@ -1896,6 +1895,10 @@
             : `进度 ${volumeText(nv, updated)}`;
         }
       }
+    }
+    // 等余量也写完再放开按钮：否则这段空档里连按回车会把同一份再加一次。
+    btn.disabled = false; btn.textContent = old;
+    if (entry) {
       $('#q_fridge_amount').value = '';
       updateFridgePreview();
       $('#q_fridge_amount').focus();
@@ -2557,6 +2560,16 @@
     $('#addDirectBtn').addEventListener('click', handleAddDirect);
     $('#addQuantityBtn').addEventListener('click', handleAddQuantity);
     $('#addFridgeEntryBtn').addEventListener('click', handleAddFromFridge);
+    // 输入框里按回车 = 点「添加」。走 btn.click()：添加中按钮是 disabled，不会重复提交。
+    // 忽略输入法选词的回车（Safari 上 isComposing 已是 false，靠 keyCode 229）和按住不放的连发。
+    [['#mode-fridge', '#addFridgeEntryBtn'], ['#mode-direct', '#addDirectBtn'], ['#mode-quantity', '#addQuantityBtn']].forEach(([panel, btn]) => {
+      $(panel).addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        if (!e.repeat) $(btn).click();
+      });
+    });
     ['q_amount', 'q_per100', 'q_unit', 'q_energy_unit'].forEach(id => {
       $('#' + id).addEventListener('input', updateQuantityPreview);
       $('#' + id).addEventListener('change', updateQuantityPreview);

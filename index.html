@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261201d" />
+  <link rel="stylesheet" href="style.css?v=20261203a" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -145,8 +145,8 @@
               <circle class="ring-fill" id="progressBar" cx="60" cy="60" r="50" pathLength="100" />
             </svg>
             <div class="ring-center">
-              <div class="ring-value num" id="remaining">0</div>
               <div class="ring-label" id="remainingLabel">剩余</div>
+              <div class="ring-value num" id="remaining">0</div>
             </div>
           </div>
           <div class="summary-side">
@@ -200,7 +200,7 @@
             </label>
             <label class="field">
               <span class="field-label">摄入量</span>
-              <input type="number" id="q_fridge_amount" inputmode="decimal" placeholder="1" />
+              <input type="number" id="q_fridge_amount" inputmode="decimal" placeholder="1" enterkeyhint="go" />
               <span class="field-unit" id="q_fridge_unit">克</span>
             </label>
           </div>
@@ -215,11 +215,11 @@
           <div class="form-group">
             <label class="field">
               <span class="field-label">名称</span>
-              <input type="text" id="d_name" placeholder="选填" />
+              <input type="text" id="d_name" placeholder="选填" enterkeyhint="go" />
             </label>
             <label class="field">
               <span class="field-label">热量</span>
-              <input type="number" id="d_amount" inputmode="decimal" placeholder="0" />
+              <input type="number" id="d_amount" inputmode="decimal" placeholder="0" enterkeyhint="go" />
               <select id="d_unit" class="unit-select" aria-label="单位">
                 <option value="kcal">大卡</option>
                 <option value="kj">千焦</option>
@@ -236,11 +236,11 @@
           <div class="form-group">
             <label class="field">
               <span class="field-label">名称</span>
-              <input type="text" id="q_name" placeholder="选填" />
+              <input type="text" id="q_name" placeholder="选填" enterkeyhint="go" />
             </label>
             <label class="field">
               <span class="field-label">摄入量</span>
-              <input type="number" id="q_amount" inputmode="decimal" placeholder="0" />
+              <input type="number" id="q_amount" inputmode="decimal" placeholder="0" enterkeyhint="go" />
               <select id="q_unit" class="unit-select" aria-label="单位">
                 <option value="g">克</option>
                 <option value="ml">毫升</option>
@@ -248,7 +248,7 @@
             </label>
             <label class="field">
               <span class="field-label">每 100 <span id="q_per_unit">克</span></span>
-              <input type="number" id="q_per100" inputmode="decimal" placeholder="0" />
+              <input type="number" id="q_per100" inputmode="decimal" placeholder="0" enterkeyhint="go" />
               <select id="q_energy_unit" class="unit-select" aria-label="能量单位">
                 <option value="kcal">大卡</option>
                 <option value="kj">千焦</option>
@@ -511,7 +511,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261201e"></script>
+  <script src="app.js?v=20261203a"></script>
   <script src="pig.js?v=20261201a" defer></script>
 </body>
 </html>

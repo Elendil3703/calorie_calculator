@@ -328,7 +328,7 @@ main {
   text-align: center;
 }
 .ring-value { font-size: 32px; font-weight: 700; line-height: 1; }
-.ring-label { font-size: 13px; font-weight: 600; color: var(--label-2); margin-top: 5px; }
+.ring-label { font-size: 13px; font-weight: 600; color: var(--label-2); margin-bottom: 5px; }
 .summary-card.over .ring-value,
 .summary-card.over .ring-label { color: var(--red); }
 
