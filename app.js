@@ -1204,7 +1204,11 @@
     const remaining = target - total;
     const over = total > target;
     $('#totalToday').textContent = fmt(total);
-    $('#remaining').textContent = fmt(Math.abs(remaining));
+    const ringText = fmt(Math.abs(remaining));
+    $('#remaining').textContent = ringText;
+    // 圆环内圈放不下 32px 的「2,313.9」：按字符估宽（数字约 0.64em，逗号和小数点约 0.32em），超过 86px 就缩小字号。
+    const ringEm = [...ringText].reduce((w, c) => w + (/\d/.test(c) ? 0.64 : 0.32), 0);
+    $('#remaining').style.fontSize = Math.min(32, Math.floor(86 / ringEm)) + 'px';
     $('#remainingLabel').textContent = over ? '超出' : '剩余';
     const pct = target > 0 ? Math.min(100, (total / target) * 100) : 0;
     $('#progressBar').style.strokeDashoffset = String(100 - pct);
