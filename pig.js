@@ -1,5 +1,6 @@
-/* 小猪彩蛋：每次只出现一只小猪，按 PIGS 顺序轮换，从页面四周（上下左右边缘）
+/* 小猪彩蛋：每次只出现一只小猪，按 PIGS 顺序轮换，从页面上、左、右三边
    随机位置滑进来，整只停在屏幕内，待几秒再缩回去，隔一会儿换下一只。
+   不从底边出来，左右两边也不落到底部那一条：那里是标签栏和语音按钮（按钮上已经有一只小猪）。
    完全独立于 app.js —— 想整体移除时删掉 index.html 里对应的 <script> 即可。
    PIGS 里每个图片一只小猪；数组留空则退回 🐷 emoji。 */
 (() => {
@@ -42,11 +43,17 @@
   /* 缩回时整个移出屏幕外（fixed 元素不会撑出滚动条），探头时整只都在屏幕内 */
   const HIDDEN = {
     top: 'translateY(-130%)',
-    bottom: 'translateY(130%)',
     left: 'translateX(-130%)',
     right: 'translateX(130%)',
   };
-  const EDGES = ['top', 'right', 'bottom', 'left'];
+  const EDGES = ['top', 'right', 'left'];
+  /* 小猪最低能到哪：标签栏顶边再往上留一点空隙。直接量标签栏，手机底部安全区也就算进去了；
+     页面上没有标签栏时按 96px 留。 */
+  const bottomLimit = (vh) => {
+    const bar = document.querySelector('.tabbar');
+    const top = bar ? bar.getBoundingClientRect().top : 0;
+    return (top > 0 ? top : vh - 86) - 10;
+  };
 
   const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -91,12 +98,12 @@
 
     const edge = EDGES[Math.floor(Math.random() * EDGES.length)];
     let x, y;
-    if (edge === 'top' || edge === 'bottom') {
+    if (edge === 'top') {
       x = rand(8, Math.max(9, vw - w - 8));
-      y = edge === 'top' ? 0 : vh - h;
+      y = 0;
     } else {
       x = edge === 'left' ? 0 : vw - w;
-      y = rand(60, Math.max(61, vh - h - 8));
+      y = rand(60, Math.max(61, bottomLimit(vh) - h));
     }
 
     el.style.top = y + 'px';

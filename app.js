@@ -1121,6 +1121,7 @@
   }
   function renderToday() {
     persistSnapshot(); // 每次记录/运动量/设置变动后都会走到这里，顺手把快照更新掉
+    scheduleVoiceGreetPrefetch(); // 语音弹层的开场白跟着今天的记录变，后台先要好
     renderGoalBanner();
     $('#dateLine').textContent = formatDateMid(currentDate || todayStr(), true);
     updateCheatButton();
@@ -2365,7 +2366,8 @@
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
   const VOICE_ASK = '你今天要输入什么内容？';
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [] };
+  // ask：小猪这次的开场白。openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不换。
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: VOICE_ASK, openSeq: 0 };
 
   // 中文数字 → 数值，只管整数：「一百五十」「两百」「三千二」「一百零五」「二五零」。认不出返回 NaN。
   const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -2462,7 +2464,90 @@
     return { direct, rest: rest.join('，') };
   }
 
+  // ---- 小猪的开场白 ----
+  // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
+  function voiceMealSlot(hour) {
+    if (hour >= 5 && hour < 10) return { key: 'breakfast', hi: '早上好呀', ask: '吃早餐了没有？' };
+    if (hour >= 10 && hour < 11) return { key: 'morning', hi: '上午好呀', ask: '加餐了吗？' };
+    if (hour >= 11 && hour < 14) return { key: 'lunch', hi: '中午啦', ask: '吃午饭了没有？' };
+    if (hour >= 14 && hour < 17) return { key: 'afternoon', hi: '下午好呀', ask: '吃下午茶了吗？' };
+    if (hour >= 17 && hour < 21) return { key: 'dinner', hi: '晚上好呀', ask: '吃晚饭了没有？' };
+    return { key: 'night', hi: '这么晚啦', ask: '吃夜宵了吗？' };
+  }
+  // 本地拼的开场白：弹层一打开就显示，不等网络。Claude 那句回来了再换上；回不来就一直用这句。
+  // ctx: { hour, target, eaten, cheat }
+  function localVoiceGreeting(ctx) {
+    const slot = voiceMealSlot(ctx.hour);
+    const remaining = ctx.target - ctx.eaten;
+    let tip;
+    if (!(ctx.target > 0)) tip = '想记点什么？';
+    else if (ctx.cheat) tip = '今天是放纵日，放心吃，吃了什么？';
+    else if (remaining < 0) tip = `今天已经超了 ${fmt(-remaining)} 大卡，这顿轻一点，吃了什么？`;
+    else if (!(ctx.eaten > 0)) tip = '今天还一口没记，想记点什么？';
+    else if (remaining < ctx.target * 0.2) tip = `只剩 ${fmt(remaining)} 大卡了，吃清淡点，吃了什么？`;
+    else tip = `还剩 ${fmt(remaining)} 大卡，吃了什么？`;
+    return `${slot.hi}，${slot.ask}${tip}`;
+  }
+
   const vcSheet = () => $('#voiceSheet .voice-sheet');
+  // Claude 写的开场白按「哪天、哪一餐、记了几条、吃了多少、目标多少」缓存：这些没变就不重新要。
+  // failed 记下要失败过的那个 sig，免得后台预取一直重试。
+  const voiceGreet = { sig: '', text: '', inflight: null, inflightSig: '', failed: '', timer: null };
+  function voiceGreetContext() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return {
+      hour: d.getHours(),
+      now: `${d.getHours()}:${pad(d.getMinutes())}`,
+      target: Math.round(targetIntake()),
+      eaten: Math.round(entriesTotal(todayEntries)),
+      cheat: cheatDays.has(currentDate || todayStr()),
+      // todayEntries 是新的在前，发过去按时间先后排
+      entries: todayEntries.slice(0, 30).reverse().map(e => ({
+        time: formatTime(e.created_at), name: String(e.name || ''), calories: Math.round(Number(e.calories) || 0),
+      })),
+    };
+  }
+  function voiceGreetSig(ctx) {
+    const uid = session && session.user ? session.user.id : '';
+    return [uid, currentDate || todayStr(), voiceMealSlot(ctx.hour).key, ctx.entries.length, ctx.eaten, ctx.target, ctx.cheat ? 1 : 0].join('|');
+  }
+  // 向边缘函数要一句开场白（Haiku，不思考）。成功返回文字并记进缓存，失败返回 ''，不抛错、不提示。
+  function fetchVoiceGreeting(ctx, sig) {
+    if (voiceGreet.inflight && voiceGreet.inflightSig === sig) return voiceGreet.inflight;
+    const p = (async () => {
+      try {
+        const { data, error } = await sb.functions.invoke('voice-greeting', {
+          body: { now: ctx.now, target: ctx.target, eaten: ctx.eaten, cheat: ctx.cheat, entries: ctx.entries },
+        });
+        const text = !error && data && typeof data.greeting === 'string' ? data.greeting.trim().slice(0, 60) : '';
+        if (!text) { voiceGreet.failed = sig; return ''; }
+        voiceGreet.sig = sig; voiceGreet.text = text; voiceGreet.failed = '';
+        return text;
+      } catch (_) {
+        voiceGreet.failed = sig;
+        return '';
+      } finally {
+        if (voiceGreet.inflight === p) { voiceGreet.inflight = null; voiceGreet.inflightSig = ''; }
+      }
+    })();
+    voiceGreet.inflight = p;
+    voiceGreet.inflightSig = sig;
+    return p;
+  }
+  // 后台先要好：页面加载完、记录有变化之后隔一会儿要一次，这样点开弹层时多半已经有了。
+  // renderToday 每次都会调到这里，所以要防抖；页面在后台时不要。
+  function scheduleVoiceGreetPrefetch() {
+    if (voiceGreet.timer) clearTimeout(voiceGreet.timer);
+    voiceGreet.timer = setTimeout(() => {
+      voiceGreet.timer = null;
+      if (!session || !profile || document.visibilityState !== 'visible') return;
+      const ctx = voiceGreetContext();
+      const sig = voiceGreetSig(ctx);
+      if (sig === voiceGreet.sig || sig === voiceGreet.failed) return;
+      fetchVoiceGreeting(ctx, sig);
+    }, 2500);
+  }
   function setVoiceState(state) {
     voice.state = state;
     vcSheet().dataset.state = state;
@@ -2541,7 +2626,7 @@
     syncVoiceCompose();
     $('.vc-pig').classList.remove('hop');
     $('#vc_bubble').classList.remove('swap');
-    $('#vc_bubble').textContent = VOICE_ASK;
+    $('#vc_bubble').textContent = voice.ask;
     $('#vc_hint').classList.remove('swap');
     $('#vc_hint').textContent = voiceIdleHint();
     $('#vcMicBtn').classList.toggle('hidden', !SpeechRec);
@@ -2556,15 +2641,31 @@
     if (!requireSession()) return;
     const overlay = $('#voiceSheet');
     if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
+    // 开场白：缓存里有 Claude 写好的就直接用，没有就先用本地拼的那句顶着。
+    const ctx = voiceGreetContext();
+    const sig = voiceGreetSig(ctx);
+    const cached = voiceGreet.sig === sig ? voiceGreet.text : '';
+    voice.ask = cached || localVoiceGreeting(ctx);
+    const openSeq = ++voice.openSeq;
     resetVoice();
     openSheet('#voiceSheet');
     // 必须在这次点击里同步启动，Safari 才给麦克风。
     if (SpeechRec) startVoiceListening();
+    if (cached) return;
+    fetchVoiceGreeting(ctx, sig).then((text) => {
+      if (!text || openSeq !== voice.openSeq) return;
+      // 气泡里还是开场白、而且还没开口（输入框是空的）才换：人已经在回答了，问题就别变。
+      // 换不了的时候只记下来，下次回到开场白时用。
+      const showing = $('#vc_bubble').textContent === voice.ask && !$('#vc_text').value;
+      voice.ask = text;
+      if (showing) voiceGo(voice.state, () => setVoiceBubble(text));
+    });
   }
   function closeVoice() {
     const overlay = $('#voiceSheet');
     if (overlay.classList.contains('hidden') || voice.closing) return;
     voice.seq++;
+    voice.openSeq++;
     stopVoiceRec();
     overlay.classList.add('closing');
     voice.closing = setTimeout(() => {
@@ -2631,7 +2732,7 @@
       $('#vc_text').value = '';
       syncVoiceCompose();
     });
-    setVoiceBubble(VOICE_ASK);
+    setVoiceBubble(voice.ask);
     setVoiceHint('在听…说完停一下，或者再点一下');
   }
   function handleVoiceMic() {
@@ -3068,7 +3169,7 @@
       stopVoiceRec();
       if (voice.state !== 'idle' || voice.items || !$('#vc_error').classList.contains('hidden')) {
         voiceGo('idle', clearVoiceResult);
-        setVoiceBubble(VOICE_ASK);
+        setVoiceBubble(voice.ask);
         setVoiceHint(voiceIdleHint());
       }
     });
