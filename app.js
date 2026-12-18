@@ -2232,12 +2232,14 @@
   }
   // 调边缘函数估算热量，AI 估算面板和语音记录共用。
   // 成功返回 { items: [{name, calories}], model, reasoning }；失败抛 Error，message 就是给用户看的那句。
-  async function requestAiEstimate(description, images) {
+  // today：今天已经记下的东西（todayEntriesBrief()），只有语音记录会带，
+  // 这样说「再来一瓶」时 AI 能直接沿用之前那一条的热量。不带时请求和以前一样。
+  async function requestAiEstimate(description, images, today) {
     let res;
     try {
-      res = await sb.functions.invoke('estimate-calories', {
-        body: { description, images: images || [] },
-      });
+      const body = { description, images: images || [] };
+      if (today && today.length) body.today = today;
+      res = await sb.functions.invoke('estimate-calories', { body });
     } catch (e) {
       throw new Error('网络异常：' + (e.message || e));
     }
@@ -2494,6 +2496,12 @@
   // failed 记下要失败过的那个 sig，免得后台预取一直重试。
   const voiceGreet = { sig: '', text: '', inflight: null, inflightSig: '', failed: '', timer: null };
   const VOICE_GREET_WAIT_MS = 6000; // 开场白最多等这么久
+  // 今天已经记下的东西，给 AI 看的简表。todayEntries 是新的在前，这里按时间先后排。
+  function todayEntriesBrief() {
+    return todayEntries.slice(0, 30).reverse().map(e => ({
+      time: formatTime(e.created_at), name: String(e.name || ''), calories: Math.round(Number(e.calories) || 0),
+    }));
+  }
   function voiceGreetContext() {
     const d = new Date();
     const pad = n => String(n).padStart(2, '0');
@@ -2503,10 +2511,7 @@
       target: Math.round(targetIntake()),
       eaten: Math.round(entriesTotal(todayEntries)),
       cheat: cheatDays.has(currentDate || todayStr()),
-      // todayEntries 是新的在前，发过去按时间先后排
-      entries: todayEntries.slice(0, 30).reverse().map(e => ({
-        time: formatTime(e.created_at), name: String(e.name || ''), calories: Math.round(Number(e.calories) || 0),
-      })),
+      entries: todayEntriesBrief(),
     };
   }
   function voiceGreetSig(ctx) {
@@ -2844,7 +2849,7 @@
       setVoiceBubble('我算一下');
       setVoiceHint('正在估算热量');
       try {
-        const r = await requestAiEstimate(rest, []);
+        const r = await requestAiEstimate(rest, [], todayEntriesBrief());
         if (seq !== voice.seq) return;
         for (const it of r.items) items.push({ name: it.name, calories: it.calories, detail: 'AI 估算', source: 'ai' });
         model = r.model; reasoning = r.reasoning;
