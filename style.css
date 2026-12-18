@@ -150,7 +150,7 @@ input:focus-visible, select:focus-visible { outline: none; }
 
 /* ---------- Glass material ---------- */
 .glass,
-.tabbar, .account-btn, .toast, .text-btn, .circle-btn, .login-card {
+.tabbar, .voice-fab, .account-btn, .toast, .text-btn, .circle-btn, .login-card {
   background: var(--glass);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   backdrop-filter: blur(24px) saturate(180%);
@@ -1205,14 +1205,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 #settingsUserName { min-width: 0; }
 
 /* ---------- Tab bar（悬浮玻璃胶囊） ---------- */
+/* 底部一排 = 标签栏胶囊 + 右边的语音圆按钮（64px，间隔 8px），整排居中。
+   --bar-total 是整排的宽度；里面的 100% 在用到它的 fixed 元素上按视口宽度算。 */
+:root { --bar-total: min(calc(100% - 32px), 400px); }
 .tabbar {
   --ti: 0;
   position: fixed;
   z-index: 40;
-  left: 50%;
+  left: calc(50% - var(--bar-total) / 2);
   bottom: calc(10px + var(--safe-b));
-  width: min(calc(100% - 32px), 400px);
-  transform: translateX(-50%);
+  width: calc(var(--bar-total) - 72px);
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   padding: 5px;
@@ -1419,6 +1421,227 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .login-input:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 55%, transparent); }
 .login-btn { height: 54px; }
 .error-text { color: var(--red); font-size: 14px; min-height: 20px; margin-top: 12px; }
+
+/* ---------- 语音记录 ---------- */
+/* 标签栏右边的圆按钮，图标是菠萝小猪 */
+.voice-fab {
+  position: fixed;
+  z-index: 40;
+  left: calc(50% + var(--bar-total) / 2 - 64px);
+  bottom: calc(10px + var(--safe-b));
+  width: 64px; height: 64px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.3s var(--spring);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.voice-fab img {
+  height: 46px; width: auto;
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
+  transition: transform 0.45s var(--spring);
+}
+.voice-fab:active { transform: scale(0.9); }
+.voice-fab:active img { transform: rotate(-9deg) scale(1.1); }
+
+.voice-sheet .sheet-head { margin-bottom: 6px; }
+.voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
+
+/* 小猪 + 对话气泡。小猪三层：最外层管入场，中间层管姿态（听 / 想 / 跳），图片自己一直轻轻晃。 */
+.vc-stage { display: flex; align-items: flex-end; gap: 14px; padding: 0 4px; margin-bottom: 16px; }
+.vc-pig { flex: none; width: 84px; transform-origin: 50% 100%; animation: vc-pig-in 0.62s var(--spring) 0.1s both; }
+.vc-pig-pose { transform-origin: 50% 90%; transition: transform 0.5s var(--spring); }
+.vc-pig img {
+  display: block;
+  width: 100%; height: auto;
+  transform-origin: 50% 85%;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.14));
+  animation: vc-wiggle 2.4s ease-in-out infinite;
+}
+@keyframes vc-pig-in { from { opacity: 0; transform: translateY(28px) scale(0.5) rotate(-14deg); } }
+@keyframes vc-wiggle { 0%, 100% { transform: rotate(-3.5deg); } 50% { transform: rotate(3.5deg); } }
+.voice-sheet[data-state="listening"] .vc-pig-pose { transform: rotate(-7deg) scale(1.07); }
+.voice-sheet[data-state="thinking"] .vc-pig-pose { transform: translateY(2px) scale(0.96); }
+.voice-sheet[data-state="result"] .vc-pig-pose { transform: scale(1.04); }
+.vc-pig.hop .vc-pig-pose { animation: vc-hop 0.62s var(--ease); }
+@keyframes vc-hop {
+  0% { transform: translateY(0) scale(1); }
+  28% { transform: translateY(-24px) scale(1.06, 0.95); }
+  55% { transform: translateY(0) scale(0.94, 1.06); }
+  76% { transform: translateY(-7px) scale(1); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+.vc-bubble {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  border-radius: 20px;
+  background: var(--card);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.38;
+  min-height: 71px; /* 两行字的高度：一行和两行的句子来回换时气泡不变高，小猪不会被顶动 */
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  transform-origin: 0 85%;
+  animation: vc-bubble-in 0.5s var(--spring) 0.32s both;
+}
+.vc-bubble::before {
+  content: '';
+  position: absolute;
+  left: -5px; bottom: 15px;
+  width: 14px; height: 14px;
+  border-radius: 3px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+@keyframes vc-bubble-in { from { opacity: 0; transform: scale(0.4); } }
+.vc-bubble-text { position: relative; display: block; }
+.vc-bubble-text b { font-family: var(--font-round); font-variant-numeric: tabular-nums; color: var(--tint); }
+.vc-bubble-text.swap, .vc-hint.swap { animation: vc-text-in 0.34s var(--ease) both; }
+@keyframes vc-text-in { from { opacity: 0; transform: translateY(6px); } }
+.vc-dots { position: relative; display: none; gap: 4px; margin-left: 8px; }
+.voice-sheet[data-state="thinking"] .vc-dots { display: inline-flex; }
+.vc-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.3; animation: vc-dot 1.1s ease-in-out infinite; }
+.vc-dots i:nth-child(2) { animation-delay: 0.15s; }
+.vc-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes vc-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.3; } 30% { transform: translateY(-4px); opacity: 1; } }
+
+.vc-input { position: relative; }
+.vc-compose { margin-bottom: 0; }
+.vc-send {
+  width: 34px; height: 34px;
+  margin-right: 2px;
+  background: var(--green);
+  color: #fff;
+  font-size: 18px;
+  opacity: 0;
+  transform: scale(0.3);
+  pointer-events: none;
+  transition: transform 0.3s var(--spring), opacity 0.2s;
+}
+.vc-send .icon { stroke-width: 2.6; }
+.voice-sheet[data-state="idle"] .vc-compose.has-text .vc-send,
+.voice-sheet[data-state="error"] .vc-compose.has-text .vc-send { opacity: 1; transform: none; pointer-events: auto; }
+.voice-sheet .vc-compose.has-text .vc-send:active { transform: scale(0.9); }
+
+/* 麦克风：平时是图标，在听的时候图标换成跳动的音柱，外面两圈波纹往外散 */
+.vc-mic-wrap { display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 28px 0 16px; }
+.vc-mic {
+  position: relative;
+  width: 76px; height: 76px;
+  border-radius: 50%;
+  color: #fff;
+  isolation: isolate;
+  transition: transform 0.35s var(--spring), opacity 0.25s;
+}
+.vc-mic::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #48d17a, #20a95a);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 20px color-mix(in srgb, var(--green) 34%, transparent);
+}
+.vc-mic:active { transform: scale(0.92); }
+.vc-mic:disabled { cursor: default; }
+.vc-mic-face { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; }
+.vc-mic .icon { font-size: 32px; transition: transform 0.3s var(--spring), opacity 0.2s; }
+.vc-bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: transform 0.3s var(--spring), opacity 0.2s;
+}
+.vc-bars i { width: 4px; height: 28px; border-radius: 2px; background: currentColor; transform: scaleY(0.22); }
+.voice-sheet[data-state="listening"] .vc-mic .icon { opacity: 0; transform: scale(0.5); }
+.voice-sheet[data-state="listening"] .vc-bars { opacity: 1; transform: none; }
+.voice-sheet[data-state="listening"] .vc-bars i { animation: vc-bar 0.9s ease-in-out infinite; }
+.voice-sheet[data-state="listening"] .vc-bars i:nth-child(1) { animation-duration: 0.82s; animation-delay: -0.6s; }
+.voice-sheet[data-state="listening"] .vc-bars i:nth-child(2) { animation-duration: 0.96s; animation-delay: -0.2s; }
+.voice-sheet[data-state="listening"] .vc-bars i:nth-child(3) { animation-duration: 0.7s; animation-delay: -0.45s; }
+.voice-sheet[data-state="listening"] .vc-bars i:nth-child(4) { animation-duration: 1.04s; animation-delay: -0.75s; }
+.voice-sheet[data-state="listening"] .vc-bars i:nth-child(5) { animation-duration: 0.86s; animation-delay: -0.1s; }
+@keyframes vc-bar { 0%, 100% { transform: scaleY(0.22); } 50% { transform: scaleY(1); } }
+.vc-ring {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 50%;
+  background: var(--green);
+  opacity: 0;
+  pointer-events: none;
+}
+.voice-sheet[data-state="listening"] .vc-ring { animation: vc-ring 1.8s cubic-bezier(0.2, 0.6, 0.3, 1) infinite; }
+.voice-sheet[data-state="listening"] .vc-ring + .vc-ring { animation-delay: 0.9s; }
+@keyframes vc-ring { from { transform: scale(1); opacity: 0.36; } to { transform: scale(1.5); opacity: 0; } }
+.voice-sheet[data-state="thinking"] .vc-mic { transform: scale(0.82); opacity: 0.4; }
+.vc-hint { min-height: 18px; font-size: 13px; color: var(--label-2); text-align: center; }
+/* 出结果后：大麦克风缩成小按钮，停在输入框右端（位移和缩放的过渡由 voiceGo 用 FLIP 做），腾出地方给结果 */
+.voice-sheet[data-state="result"] .vc-mic-wrap { position: absolute; top: 6px; right: 6px; padding: 0; gap: 0; }
+.voice-sheet[data-state="result"] .vc-mic { width: 38px; height: 38px; }
+.voice-sheet[data-state="result"] .vc-mic::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+.voice-sheet[data-state="result"] .vc-mic .icon { font-size: 19px; stroke-width: 2.2; }
+.voice-sheet[data-state="result"] .vc-hint,
+.voice-sheet[data-state="result"] .vc-send { display: none; }
+.voice-sheet[data-state="result"] .vc-compose { padding-right: 50px; margin-bottom: 14px; }
+
+/* 结果：每一行依次浮上来，--k 是行号 */
+.vc-result .ai-result { animation: none; }
+.vc-items li { justify-content: flex-start; align-items: center; }
+.vc-items .lead { width: 26px; height: 26px; border-radius: 8px; font-size: 15px; }
+.vc-items .name { flex: 1; min-width: 0; }
+.vc-items li, .vc-result .ai-total, .vc-result .ai-reasoning, .vc-foot {
+  animation: vc-item-in 0.44s var(--ease) both;
+  animation-delay: calc(var(--k, 0) * 55ms + 60ms);
+}
+@keyframes vc-item-in { from { opacity: 0; transform: translateY(12px); } }
+/* 「添加」贴在弹层底部：结果多到要滚动时也一直看得见 */
+.vc-foot {
+  position: sticky;
+  bottom: -22px;
+  margin: 0 -16px -22px;
+  padding: 8px 16px 22px;
+  background: linear-gradient(transparent, var(--sheet-bg) 26%);
+}
+.vc-result .ai-result { margin-bottom: 6px; }
+.voice-sheet .ai-error { margin: 0 0 14px; animation: vc-item-in 0.36s var(--ease) both; }
+
+/* 收起：整层淡出，卡片滑下去。目前只有语音弹层用（closeVoice 加 .closing）。 */
+.sheet-overlay.closing { pointer-events: none; animation: overlay-out 0.3s ease forwards; }
+.sheet-overlay.closing .sheet { animation: sheet-down 0.3s cubic-bezier(0.5, 0, 0.8, 0.3) forwards; }
+@keyframes overlay-out { to { opacity: 0; } }
+@keyframes sheet-down { to { transform: translateY(105%); } }
+@media (min-width: 700px) {
+  .sheet-overlay.closing .sheet { animation: sheet-pop-out 0.24s ease forwards; }
+  @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
+}
+@media (prefers-color-scheme: dark) {
+  .vc-bubble { background: #2c2c2e; }
+}
+@media (max-width: 359px) {
+  .vc-stage { gap: 12px; }
+  .vc-pig { width: 70px; }
+  .vc-bubble { padding: 10px 14px; font-size: 16px; }
+}
+/* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
+@media (prefers-reduced-motion: reduce) {
+  .vc-pig img, .vc-dots i, .vc-bars i, .vc-ring { animation: none !important; }
+  .voice-sheet[data-state="listening"] .vc-bars i { transform: scaleY(0.7); }
+}
 
 /* ---------- 宽屏 ---------- */
 @media (min-width: 700px) {

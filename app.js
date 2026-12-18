@@ -2229,6 +2229,50 @@
     el.classList.remove('hidden');
     aiChanged(p);
   }
+  // 调边缘函数估算热量，AI 估算面板和语音记录共用。
+  // 成功返回 { items: [{name, calories}], model, reasoning }；失败抛 Error，message 就是给用户看的那句。
+  async function requestAiEstimate(description, images) {
+    let res;
+    try {
+      res = await sb.functions.invoke('estimate-calories', {
+        body: { description, images: images || [] },
+      });
+    } catch (e) {
+      throw new Error('网络异常：' + (e.message || e));
+    }
+    const { data, error } = res;
+    if (error) {
+      // Edge function returned non-2xx; try to read the structured error body for the detail
+      let msg = error.message || 'AI 估算失败';
+      let detail = '';
+      try {
+        const ctx = error.context;
+        if (ctx && typeof ctx.json === 'function') {
+          const body = await ctx.json();
+          if (body && body.error) msg = body.error;
+          if (body && body.detail) detail = body.detail;
+        }
+      } catch (parseErr) {
+        detail = '(无法读取响应体: ' + (parseErr.message || parseErr) + ')';
+      }
+      console.error('estimate-calories failed:', msg, detail);
+      throw new Error(detail ? `${msg}\n${detail}` : msg);
+    }
+    // 新格式 {items: [{name, calories}, ...]}；如果 edge function 还没更新，
+    // 旧格式 {name, calories} 也能升级成单元素数组继续走。
+    let items = null;
+    if (data && Array.isArray(data.items)) {
+      items = data.items
+        .filter(it => it && typeof it.name === 'string' && typeof it.calories === 'number' && it.calories >= 0)
+        .map(it => ({ name: it.name, calories: round1(it.calories) }));
+    } else if (data && typeof data.calories === 'number') {
+      items = [{ name: data.name || description, calories: round1(data.calories) }];
+    }
+    if (!items || items.length === 0) {
+      throw new Error('AI 返回格式异常: ' + JSON.stringify(data).slice(0, 200));
+    }
+    return { items, model: data && data.model, reasoning: data && (data.reasoning || data.raw) };
+  }
   async function handleEstimateAi(p) {
     const description = p.el.description.value.trim();
     if (!description && p.images.length === 0) { showAiError(p, '请输入食物描述或添加图片'); return; }
@@ -2238,49 +2282,15 @@
     btn.textContent = '估算中…';
     p.el.error.classList.add('hidden');
     try {
-      const { data, error } = await sb.functions.invoke('estimate-calories', {
-        body: { description, images: p.images.map(i => i.dataUrl) },
-      });
-      if (error) {
-        // Edge function returned non-2xx; try to read the structured error body for the detail
-        let msg = error.message || 'AI 估算失败';
-        let detail = '';
-        try {
-          const ctx = error.context;
-          if (ctx && typeof ctx.json === 'function') {
-            const body = await ctx.json();
-            if (body && body.error) msg = body.error;
-            if (body && body.detail) detail = body.detail;
-          }
-        } catch (parseErr) {
-          detail = '(无法读取响应体: ' + (parseErr.message || parseErr) + ')';
-        }
-        showAiError(p, detail ? `${msg}\n${detail}` : msg);
-        console.error('estimate-calories failed:', msg, detail);
-        return;
-      }
-      // 新格式 {items: [{name, calories}, ...]}；如果 edge function 还没更新，
-      // 旧格式 {name, calories} 也能升级成单元素数组继续走。
-      let items = null;
-      if (data && Array.isArray(data.items)) {
-        items = data.items
-          .filter(it => it && typeof it.name === 'string' && typeof it.calories === 'number' && it.calories >= 0)
-          .map(it => ({ name: it.name, calories: round1(it.calories) }));
-      } else if (data && typeof data.calories === 'number') {
-        items = [{ name: data.name || description, calories: round1(data.calories) }];
-      }
-      if (!items || items.length === 0) {
-        showAiError(p, 'AI 返回格式异常: ' + JSON.stringify(data).slice(0, 200));
-        return;
-      }
-      p.estimate = { items };
-      renderAiItems(p, items);
-      renderAiReasoning(p, data && data.model, data && (data.reasoning || data.raw));
+      const r = await requestAiEstimate(description, p.images.map(i => i.dataUrl));
+      p.estimate = { items: r.items };
+      renderAiItems(p, r.items);
+      renderAiReasoning(p, r.model, r.reasoning);
       p.el.result.classList.remove('hidden');
       if (p.el.addBtn) p.el.addBtn.classList.remove('hidden');
       aiChanged(p);
     } catch (e) {
-      showAiError(p, '网络异常：' + (e.message || e));
+      showAiError(p, e.message || String(e));
     } finally {
       btn.disabled = false;
       btn.textContent = old;
@@ -2346,6 +2356,424 @@
       renderAiItems(p, p.estimate.items);
       syncFridgeAddBtn();
     }
+  }
+
+  // ---------- 语音记录 ----------
+  // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，浏览器自带的语音识别（Web Speech API）把话转成字。
+  // 说了热量的（「拿铁 150 大卡」）直接记；没说热量的（「一碗米饭」）交给 AI 估算，走的是同一个边缘函数。
+  // 浏览器不支持语音识别时，输入框照样能打字，或者用键盘上的听写。
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  const VOICE_ASK = '你今天要输入什么内容？';
+  // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [] };
+
+  // 中文数字 → 数值，只管整数：「一百五十」「两百」「三千二」「一百零五」「二五零」。认不出返回 NaN。
+  const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const CN_UNITS = { 十: 10, 百: 100, 千: 1000 };
+  function cnToNumber(str) {
+    if (!str) return NaN;
+    if (str.length > 1 && /^[零〇一二两三四五六七八九]+$/.test(str)) {
+      return Number(Array.from(str).map(c => CN_DIGITS[c]).join('')); // 逐位念：「二五零」
+    }
+    let total = 0, section = 0, num = 0, hasNum = false, lastUnit = 1, afterZero = false;
+    for (const ch of str) {
+      if (ch in CN_DIGITS) {
+        num = CN_DIGITS[ch]; hasNum = true;
+        if (num === 0) afterZero = true;
+      } else if (ch in CN_UNITS) {
+        const u = CN_UNITS[ch];
+        section += (hasNum ? num : 1) * u; // 「十二」开头省掉的「一」
+        num = 0; hasNum = false; lastUnit = u; afterZero = false;
+      } else if (ch === '万') {
+        total += (section + num) * 10000;
+        section = 0; num = 0; hasNum = false; lastUnit = 10000; afterZero = false;
+      } else {
+        return NaN;
+      }
+    }
+    // 末尾省掉单位：「一百五」= 150，「三千二」= 3200；「一百零五」是 105。
+    if (hasNum) section += (lastUnit >= 100 && !afterZero) ? num * lastUnit / 10 : num;
+    return total + section;
+  }
+  // 能量单位。「卡」后面跟着「布」的是卡布奇诺，不算。
+  const VOICE_UNIT = '大卡|千卡|卡路里|千焦|kcal|kj|卡(?!布)';
+  function normalizeVoiceText(text) {
+    let t = String(text || '').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).trim();
+    // 能量单位前面的中文数字换成阿拉伯数字，别处的（「两个鸡腿」）不动。
+    // 前面紧挨着阿拉伯数字的不算（「150千卡」里的「千」是单位的一部分）。
+    t = t.replace(new RegExp('(^|[^\\d.])([零〇一二两三四五六七八九十百千万]+)\\s*(' + VOICE_UNIT + ')', 'gi'), (m, pre, cn, unit) => {
+      // 「五百千卡」会被贪婪匹配成「五百千」+「卡」：前面已经是个 ≥10 的数时，这个「千」属于单位。
+      if (unit === '卡' && cn.length > 1 && cn.endsWith('千')) {
+        const head = cnToNumber(cn.slice(0, -1));
+        if (isFinite(head) && head >= 10) return pre + head + '千卡';
+      }
+      const n = cnToNumber(cn);
+      return isFinite(n) && n > 0 ? pre + n + unit : m;
+    });
+    return t;
+  }
+  // 名称两头的口水词：「我刚吃了…」「…的热量大概是」。
+  function cleanVoiceName(str) {
+    return String(str || '')
+      .replace(/^[\s，,。、；;:：]+/, '')
+      .replace(/^(我)?(今天|刚刚|刚才|刚|早上|中午|晚上|下午)?(吃了|喝了|吃|喝)?/, '')
+      .replace(/((的)?(热量|能量)|大概|大约|差不多|约|一共|总共|是|有|为|共|[\s:：=，,。、])+$/, '')
+      .trim();
+  }
+  // 把一句话拆成「说了热量的」和「没说热量的」。
+  // 返回 { direct: [{name, calories, detail}], rest: '交给 AI 估算的描述' }。
+  // 整句里一个能量数字都没有时原样交给 AI，和在「AI 估算」里打同样的字结果一致。
+  function parseVoiceText(text) {
+    const norm = normalizeVoiceText(text).replace(/[。.！!？?\s]+$/, '');
+    const energy = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(' + VOICE_UNIT + ')', 'gi');
+    if (!norm) return { direct: [], rest: '' };
+    if (!energy.test(norm)) return { direct: [], rest: norm };
+    const direct = [];
+    const rest = [];
+    let prevWasRest = false; // 上一小句整句都没带热量
+    for (const clause of norm.split(/[，,。；;、！!？?\n]+|还有|然后|另外|以及|外加/)) {
+      const c = clause.trim();
+      if (!c) continue;
+      energy.lastIndex = 0;
+      const matches = Array.from(c.matchAll(energy));
+      // 「两个鸡腿每个 200 大卡」这种要做乘法，交给 AI 算。
+      if (matches.length === 0 || c.includes('每')) { rest.push(c); prevWasRest = matches.length === 0; continue; }
+      let pos = 0;
+      matches.forEach((m, i) => {
+        const n = parseFloat(m[1]);
+        const isKj = /千焦|kj/i.test(m[2]);
+        const kcal = round1(isKj ? n * KJ_TO_KCAL : n);
+        let name = cleanVoiceName(c.slice(pos, m.index));
+        pos = m.index + m[0].length;
+        // 热量说在前面：「150 大卡的拿铁」
+        if (!name && i === matches.length - 1) {
+          const tail = c.slice(pos).match(/^\s*的\s*(.+)$/);
+          if (tail) { name = cleanVoiceName(tail[1]); pos = c.length; }
+        }
+        // 名字在上一小句：「一杯拿铁，热量是 150 大卡」
+        if (!name && i === 0 && prevWasRest) name = cleanVoiceName(rest.pop());
+        if (!(n > 0) || kcal > 10000) return;
+        direct.push({ name: name || '未命名', calories: kcal, detail: isKj ? `${round1(n)} kJ` : `${round1(n)} 大卡` });
+      });
+      prevWasRest = false;
+      const tail = cleanVoiceName(c.slice(pos));
+      if (tail) rest.push(tail);
+    }
+    return { direct, rest: rest.join('，') };
+  }
+
+  const vcSheet = () => $('#voiceSheet .voice-sheet');
+  function setVoiceState(state) {
+    voice.state = state;
+    vcSheet().dataset.state = state;
+    const mic = $('#vcMicBtn');
+    mic.disabled = state === 'thinking';
+    mic.setAttribute('aria-label', state === 'listening' ? '说完了' : '开始说话');
+  }
+  // 换文字时重放一次淡入，不然字是硬切的。
+  function swapText(el, apply) {
+    apply(el);
+    el.classList.remove('swap');
+    void el.offsetWidth;
+    el.classList.add('swap');
+  }
+  function setVoiceBubble(text) {
+    if (voice.countRaf) { cancelAnimationFrame(voice.countRaf); voice.countRaf = 0; }
+    const el = $('#vc_bubble');
+    if (el.textContent === text) return;
+    swapText(el, e => { e.textContent = text; });
+  }
+  function setVoiceHint(text) {
+    const el = $('#vc_hint');
+    if (el.textContent === text) return;
+    swapText(el, e => { e.textContent = text; });
+  }
+  // 换状态。弹层会变高 / 变矮，麦克风在「大按钮居中」和「小按钮停在输入框右端」之间换位置，
+  // 这两样都用 FLIP 过渡（先量旧位置，改完再量新位置，从旧位置用 transform 滑到新位置），不然会跳一下。
+  // 上一次还没滑完又变了：从眼下看到的位置接着滑。入场动画还在跑就不插手。
+  function voiceGo(state, mutate) {
+    const sheet = vcSheet();
+    const mic = $('#vcMicBtn');
+    const top0 = sheet.getBoundingClientRect().top;
+    const m0 = mic.getBoundingClientRect();
+    if (mutate) mutate();
+    setVoiceState(state);
+    for (const a of voice.flips) a.cancel();
+    voice.flips = [];
+    if (!sheet.animate || !sheet.getAnimations) return;
+    if (sheet.getAnimations().some(a => a.playState === 'running')) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const opts = { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+    const dy = top0 - sheet.getBoundingClientRect().top;
+    if (Math.abs(dy) >= 1) {
+      voice.flips.push(sheet.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], opts));
+    }
+    // 麦克风跟着弹层一起被平移了 dy，自己只需要补上剩下的位移和缩放。
+    const m1 = mic.getBoundingClientRect();
+    if (m0.width > 0 && m1.width > 0) {
+      const dx = (m0.left + m0.width / 2) - (m1.left + m1.width / 2);
+      const my = (m0.top + m0.height / 2) - (m1.top + m1.height / 2) - dy;
+      const sc = m0.width / m1.width;
+      if (Math.abs(dx) >= 1 || Math.abs(my) >= 1 || Math.abs(sc - 1) > 0.02) {
+        voice.flips.push(mic.animate(
+          [{ transform: `translate(${dx}px, ${my}px) scale(${sc})` }, { transform: 'none' }], opts));
+      }
+    }
+  }
+  function syncVoiceCompose() {
+    $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '');
+  }
+  function clearVoiceResult() {
+    voice.items = null;
+    $('#vc_result_wrap').classList.add('hidden');
+    $('#vc_items').innerHTML = '';
+    $('#vc_error').classList.add('hidden');
+    $('#vc_error').textContent = '';
+  }
+  function voiceIdleHint() {
+    return SpeechRec ? '点一下麦克风开始说' : '这个浏览器不支持语音识别，可以打字，或者用键盘上的听写';
+  }
+  function resetVoice() {
+    voice.seq++;
+    stopVoiceRec();
+    clearVoiceResult();
+    $('#vc_text').value = '';
+    syncVoiceCompose();
+    $('.vc-pig').classList.remove('hop');
+    $('#vc_bubble').classList.remove('swap');
+    $('#vc_bubble').textContent = VOICE_ASK;
+    $('#vc_hint').classList.remove('swap');
+    $('#vc_hint').textContent = voiceIdleHint();
+    $('#vcMicBtn').classList.toggle('hidden', !SpeechRec);
+    setVoiceState('idle');
+  }
+  function stopVoiceRec() {
+    const rec = voice.rec;
+    voice.rec = null;
+    if (rec) { try { rec.abort(); } catch (_) {} }
+  }
+  function openVoice() {
+    if (!requireSession()) return;
+    const overlay = $('#voiceSheet');
+    if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
+    resetVoice();
+    openSheet('#voiceSheet');
+    // 必须在这次点击里同步启动，Safari 才给麦克风。
+    if (SpeechRec) startVoiceListening();
+  }
+  function closeVoice() {
+    const overlay = $('#voiceSheet');
+    if (overlay.classList.contains('hidden') || voice.closing) return;
+    voice.seq++;
+    stopVoiceRec();
+    overlay.classList.add('closing');
+    voice.closing = setTimeout(() => {
+      voice.closing = null;
+      overlay.classList.remove('closing');
+      closeSheet('#voiceSheet');
+    }, 300);
+  }
+  const VOICE_REC_ERRORS = {
+    'not-allowed': '麦克风没有权限。到浏览器设置里允许一下，或者直接打字。',
+    'service-not-allowed': '这里用不了语音识别，可以打字，或者用键盘上的听写。',
+    'audio-capture': '没找到麦克风。',
+    'network': '语音识别连不上网络，过一会儿再试，或者直接打字。',
+    'language-not-supported': '这个浏览器不支持中文语音识别，可以直接打字。',
+  };
+  function startVoiceListening() {
+    if (!SpeechRec || voice.state === 'thinking') return;
+    stopVoiceRec();
+    const seq = ++voice.seq;
+    let rec;
+    try {
+      rec = new SpeechRec();
+      rec.lang = 'zh-CN';
+      rec.interimResults = true;
+      rec.continuous = false; // 停顿一下就自动结束；continuous 在安卓 Chrome 上会把字重复拼出来
+      rec.maxAlternatives = 1;
+    } catch (e) {
+      showVoiceError('语音识别启动失败：' + (e.message || e));
+      return;
+    }
+    voice.rec = rec;
+    voice.recError = '';
+    rec.onresult = (e) => {
+      if (voice.rec !== rec) return;
+      let t = '';
+      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+      $('#vc_text').value = t;
+      syncVoiceCompose();
+    };
+    rec.onerror = (e) => { if (voice.rec === rec) voice.recError = e.error || 'unknown'; };
+    rec.onend = () => {
+      if (voice.rec !== rec || seq !== voice.seq) return;
+      voice.rec = null;
+      const text = $('#vc_text').value.trim();
+      const err = voice.recError;
+      if (text) { processVoiceText(text); return; }
+      if (err && err !== 'no-speech' && err !== 'aborted') {
+        showVoiceError(VOICE_REC_ERRORS[err] || ('语音识别出错：' + err));
+        return;
+      }
+      voiceGo('idle');
+      setVoiceBubble('没听清，再说一次？');
+      setVoiceHint(voiceIdleHint());
+    };
+    try {
+      rec.start();
+    } catch (e) {
+      voice.rec = null;
+      showVoiceError('语音识别启动失败：' + (e.message || e));
+      return;
+    }
+    voiceGo('listening', () => {
+      clearVoiceResult();
+      $('#vc_text').value = '';
+      syncVoiceCompose();
+    });
+    setVoiceBubble(VOICE_ASK);
+    setVoiceHint('在听…说完停一下，或者再点一下');
+  }
+  function handleVoiceMic() {
+    if (voice.state === 'thinking') return;
+    if (voice.state === 'listening' && voice.rec) {
+      // 手动结束：stop() 会把已经听到的交出来，随后触发 onend 去处理。
+      try { voice.rec.stop(); } catch (_) {}
+      return;
+    }
+    startVoiceListening();
+  }
+  function showVoiceError(msg) {
+    voiceGo('error', () => {
+      voice.items = null;
+      $('#vc_result_wrap').classList.add('hidden');
+      const el = $('#vc_error');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    });
+    setVoiceBubble('哎呀，出了点问题');
+    setVoiceHint(SpeechRec ? '点麦克风重说，或者改一改上面的字' : '改一改上面的字再试');
+  }
+  function renderVoiceItems(items, model, reasoning) {
+    const ul = $('#vc_items');
+    ul.innerHTML = '';
+    items.forEach((it, i) => {
+      const li = document.createElement('li');
+      li.style.setProperty('--k', i);
+      const lead = document.createElement('span');
+      lead.className = 'lead ' + (it.source === 'ai' ? 'ai' : 'direct');
+      lead.appendChild(icon(it.source === 'ai' ? 'sparkles' : 'flame'));
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = it.name;
+      const kcal = document.createElement('span');
+      kcal.className = 'kcal';
+      kcal.textContent = fmt(it.calories);
+      li.appendChild(lead);
+      li.appendChild(name);
+      li.appendChild(kcal);
+      ul.appendChild(li);
+    });
+    let k = items.length;
+    const total = items.reduce((s, it) => s + Number(it.calories), 0);
+    const totalEl = $('#vc_total');
+    $('#vc_kcal').textContent = fmt(total);
+    totalEl.classList.toggle('hidden', items.length < 2);
+    if (items.length >= 2) totalEl.style.setProperty('--k', k++);
+    const box = $('#vc_reasoning');
+    box.open = false;
+    box.classList.toggle('hidden', !reasoning);
+    if (reasoning) {
+      $('#vc_model').textContent = model || '未知模型';
+      $('#vc_reasoning_text').textContent = reasoning;
+      box.style.setProperty('--k', k++);
+    }
+    $('#vcAddBtn').style.setProperty('--k', k);
+    return total;
+  }
+  // 气泡里的合计从 0 数上去。
+  function voiceCountUp(total) {
+    const el = $('#vc_bubble');
+    swapText(el, e => { e.innerHTML = '一共 <b>0</b> 大卡，要记下来吗？'; });
+    const b = el.querySelector('b');
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { b.textContent = fmt(total); return; }
+    const t0 = performance.now();
+    const dur = 620;
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      b.textContent = fmt(p < 1 ? Math.round(total * eased) : total);
+      voice.countRaf = p < 1 ? requestAnimationFrame(step) : 0;
+    };
+    voice.countRaf = requestAnimationFrame(step);
+  }
+  async function processVoiceText(text) {
+    const seq = ++voice.seq;
+    stopVoiceRec();
+    const { direct, rest } = parseVoiceText(text);
+    if (direct.length === 0 && !rest) {
+      voiceGo('idle', clearVoiceResult);
+      setVoiceBubble('没听清，再说一次？');
+      setVoiceHint(voiceIdleHint());
+      return;
+    }
+    const items = direct.map(d => ({ ...d, source: 'direct' }));
+    let model = '', reasoning = '';
+    if (rest) {
+      voiceGo('thinking', clearVoiceResult);
+      setVoiceBubble('我算一下');
+      setVoiceHint('正在估算热量');
+      try {
+        const r = await requestAiEstimate(rest, []);
+        if (seq !== voice.seq) return;
+        for (const it of r.items) items.push({ name: it.name, calories: it.calories, detail: 'AI 估算', source: 'ai' });
+        model = r.model; reasoning = r.reasoning;
+      } catch (e) {
+        if (seq !== voice.seq) return;
+        showVoiceError(e.message || String(e));
+        return;
+      }
+    }
+    voice.items = items;
+    let total = 0;
+    voiceGo('result', () => {
+      clearVoiceResult();
+      voice.items = items;
+      total = renderVoiceItems(items, model, reasoning);
+      $('#vc_result_wrap').classList.remove('hidden');
+    });
+    voiceCountUp(total);
+    setVoiceHint(SpeechRec ? '不对的话，点麦克风重说' : '不对的话，改一改上面的字');
+  }
+  async function handleAddVoice() {
+    if (!voice.items || voice.items.length === 0) return;
+    const seq = voice.seq;
+    const btn = $('#vcAddBtn');
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '添加中…';
+    const payloads = voice.items.map(it => ({
+      name: it.name,
+      calories: it.calories,
+      mode: it.source === 'ai' ? 'ai' : 'direct',
+      detail: it.detail,
+    }));
+    const entries = await addEntries(payloads);
+    btn.disabled = false;
+    btn.textContent = old;
+    if (!entries || entries.length === 0) return;
+    renderToday();
+    showLastEntriesToast(entries);
+    if (seq !== voice.seq || $('#voiceSheet').classList.contains('hidden')) return;
+    // 小猪跳一下再收起。
+    voice.items = null;
+    setVoiceBubble('记好啦！');
+    const pig = $('.vc-pig');
+    pig.classList.remove('hop');
+    void pig.offsetWidth;
+    pig.classList.add('hop');
+    setTimeout(() => { if (seq === voice.seq) closeVoice(); }, 620);
   }
 
   function updateQuantityPreview() {
@@ -2529,6 +2957,7 @@
       if (e.key !== 'Escape') return;
       if (!$('#dayDetailOverlay').classList.contains('hidden')) closeDayDetail();
       else if (!$('#fridgeSheet').classList.contains('hidden')) closeFridgeSheet();
+      else if (!$('#voiceSheet').classList.contains('hidden')) closeVoice();
     });
 
     $$('.tab').forEach(t => {
@@ -2611,6 +3040,38 @@
       p.el.paste.addEventListener('click', () => handleAiPasteImageBtn(p));
     }
     $('#addAiBtn').addEventListener('click', handleAddAi);
+    // 语音记录
+    $('#voiceOpenBtn').addEventListener('click', openVoice);
+    $('#voiceCloseBtn').addEventListener('click', closeVoice);
+    $('#voiceSheet').addEventListener('click', (e) => {
+      if (e.target === $('#voiceSheet')) closeVoice();
+    });
+    $('#vcMicBtn').addEventListener('click', handleVoiceMic);
+    $('#vcAddBtn').addEventListener('click', handleAddVoice);
+    const submitVoiceText = () => {
+      const text = $('#vc_text').value.trim();
+      if (!text || voice.state === 'thinking') return;
+      $('#vc_text').blur();
+      processVoiceText(text);
+    };
+    $('#vcSendBtn').addEventListener('click', submitVoiceText);
+    $('#vc_text').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (!e.repeat) submitVoiceText();
+    });
+    $('#vc_text').addEventListener('input', () => {
+      syncVoiceCompose();
+      // 手动改了字：停掉识别，旧结果作废，等用户点「确定」或回车再算。
+      if (voice.state === 'thinking') return;
+      voice.seq++;
+      stopVoiceRec();
+      if (voice.state !== 'idle' || voice.items || !$('#vc_error').classList.contains('hidden')) {
+        voiceGo('idle', clearVoiceResult);
+        setVoiceBubble(VOICE_ASK);
+        setVoiceHint(voiceIdleHint());
+      }
+    });
     $$('#fridgeModeSeg .seg').forEach(b => {
       b.addEventListener('click', () => setFridgeMode(b.dataset.fmode));
     });

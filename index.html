@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261203a" />
+  <link rel="stylesheet" href="style.css?v=20261218a" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -81,6 +81,8 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
     <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>
   </svg>
 
   <!-- 启动遮罩：first-paint 起就盖住一切，直到 app.js 走到稳定态
@@ -399,6 +401,8 @@
     <button class="tab" data-tab="stats"><svg class="icon"><use href="#i-chart"/></svg><span>统计</span></button>
     <button class="tab" data-tab="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span></button>
   </nav>
+  <!-- 语音记录：标签栏右边的圆按钮，图标是菠萝小猪。点开 #voiceSheet。 -->
+  <button class="voice-fab" id="voiceOpenBtn" type="button" aria-label="语音记录"><img src="pig.png?v=20260707a" alt="" decoding="async" /></button>
 
   <div id="lastEntryToast" class="toast hidden" role="status" aria-live="polite"></div>
 
@@ -474,6 +478,55 @@
     </div>
   </div>
 
+  <!-- 语音记录：菠萝小猪问一句，说完自动识别。说了热量的直接记，没说的走 AI 估算。 -->
+  <div id="voiceSheet" class="overlay sheet-overlay hidden">
+    <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2 id="voiceTitle">语音记录</h2>
+        <button class="close-btn" id="voiceCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-xmark"/></svg></button>
+      </div>
+      <div class="vc-stage">
+        <div class="vc-pig" aria-hidden="true"><div class="vc-pig-pose"><img src="pig.png?v=20260707a" alt="" decoding="async" /></div></div>
+        <div class="vc-bubble" role="status" aria-live="polite">
+          <span class="vc-bubble-text" id="vc_bubble">你今天要输入什么内容？</span>
+          <span class="vc-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+      </div>
+      <div class="vc-input">
+      <div class="compose vc-compose">
+        <input type="text" id="vc_text" placeholder="说的话会显示在这里，也可以打字" enterkeyhint="go" autocomplete="off" />
+        <button type="button" class="icon-btn vc-send" id="vcSendBtn" aria-label="确定" title="确定"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
+      </div>
+      <div class="vc-mic-wrap">
+        <button type="button" class="vc-mic" id="vcMicBtn" aria-label="开始说话">
+          <span class="vc-ring" aria-hidden="true"></span><span class="vc-ring" aria-hidden="true"></span>
+          <span class="vc-mic-face" aria-hidden="true">
+            <svg class="icon"><use href="#i-mic"/></svg>
+            <span class="vc-bars"><i></i><i></i><i></i><i></i><i></i></span>
+          </span>
+        </button>
+        <p class="vc-hint" id="vc_hint">点一下麦克风开始说</p>
+      </div>
+      </div>
+      <p class="ai-error hidden" id="vc_error"></p>
+      <div class="vc-result hidden" id="vc_result_wrap">
+        <div class="ai-result" id="vc_result">
+          <ul class="ai-items vc-items" id="vc_items"></ul>
+          <div class="ai-total hidden" id="vc_total">
+            <span>合计</span>
+            <span class="num"><span id="vc_kcal">--</span> 大卡</span>
+          </div>
+          <details class="ai-reasoning hidden" id="vc_reasoning">
+            <summary>估算依据<span class="model-tag" id="vc_model">--</span></summary>
+            <div class="ai-reasoning-body" id="vc_reasoning_text"></div>
+          </details>
+        </div>
+        <div class="vc-foot"><button class="primary-btn full" id="vcAddBtn" type="button">添加</button></div>
+      </div>
+    </div>
+  </div>
+
   <!-- 往日详情 / 编辑：在统计页点柱子或历史条目打开 -->
   <div id="dayDetailOverlay" class="overlay sheet-overlay hidden">
     <div class="sheet day-detail-card" role="dialog" aria-modal="true" aria-labelledby="dayDetailDate">
@@ -514,7 +567,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261216a"></script>
+  <script src="app.js?v=20261218a"></script>
   <script src="pig.js?v=20261201a" defer></script>
 </body>
 </html>
