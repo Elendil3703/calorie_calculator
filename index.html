@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261218c" />
+  <link rel="stylesheet" href="style.css?v=20261218d" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -489,7 +489,7 @@
       <div class="vc-stage">
         <div class="vc-pig" aria-hidden="true"><div class="vc-pig-pose"><img src="pig.png?v=20260707a" alt="" decoding="async" /></div></div>
         <div class="vc-bubble" role="status" aria-live="polite">
-          <span class="vc-bubble-text" id="vc_bubble">你今天要输入什么内容？</span>
+          <span class="vc-bubble-text" id="vc_bubble"></span>
           <span class="vc-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
       </div>
@@ -567,7 +567,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261218c"></script>
+  <script src="app.js?v=20261218d"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>

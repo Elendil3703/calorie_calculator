@@ -2364,10 +2364,10 @@
   // 说了热量的（「拿铁 150 大卡」）直接记；没说热量的（「一碗米饭」）交给 AI 估算，走的是同一个边缘函数。
   // 浏览器不支持语音识别时，输入框照样能打字，或者用键盘上的听写。
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  const VOICE_ASK = '你今天要输入什么内容？';
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
-  // ask：小猪这次的开场白。openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不换。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: VOICE_ASK, openSeq: 0 };
+  // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
+  // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0 };
 
   // 中文数字 → 数值，只管整数：「一百五十」「两百」「三千二」「一百零五」「二五零」。认不出返回 NaN。
   const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -2474,7 +2474,7 @@
     if (hour >= 17 && hour < 21) return { key: 'dinner', hi: '晚上好呀', ask: '吃晚饭了没有？' };
     return { key: 'night', hi: '这么晚啦', ask: '吃夜宵了吗？' };
   }
-  // 本地拼的开场白：弹层一打开就显示，不等网络。Claude 那句回来了再换上；回不来就一直用这句。
+  // 本地拼的开场白：只在 Claude 那句要不到（接口失败、等太久）时才用，平时不显示。
   // ctx: { hour, target, eaten, cheat }
   function localVoiceGreeting(ctx) {
     const slot = voiceMealSlot(ctx.hour);
@@ -2493,6 +2493,7 @@
   // Claude 写的开场白按「哪天、哪一餐、记了几条、吃了多少、目标多少」缓存：这些没变就不重新要。
   // failed 记下要失败过的那个 sig，免得后台预取一直重试。
   const voiceGreet = { sig: '', text: '', inflight: null, inflightSig: '', failed: '', timer: null };
+  const VOICE_GREET_WAIT_MS = 6000; // 开场白最多等这么久
   function voiceGreetContext() {
     const d = new Date();
     const pad = n => String(n).padStart(2, '0');
@@ -2564,6 +2565,7 @@
   }
   function setVoiceBubble(text) {
     if (voice.countRaf) { cancelAnimationFrame(voice.countRaf); voice.countRaf = 0; }
+    $('.vc-bubble').classList.remove('waiting');
     const el = $('#vc_bubble');
     if (el.textContent === text) return;
     swapText(el, e => { e.textContent = text; });
@@ -2608,6 +2610,13 @@
   function syncVoiceCompose() {
     $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '');
   }
+  // 把开场白放进气泡；Claude 那句还没回来（voice.ask 是空的）就只显示跳动的小点。
+  function showVoiceAsk() {
+    if (voice.ask) { setVoiceBubble(voice.ask); return; }
+    if (voice.countRaf) { cancelAnimationFrame(voice.countRaf); voice.countRaf = 0; }
+    $('#vc_bubble').textContent = '';
+    $('.vc-bubble').classList.add('waiting');
+  }
   function clearVoiceResult() {
     voice.items = null;
     $('#vc_result_wrap').classList.add('hidden');
@@ -2627,6 +2636,7 @@
     $('.vc-pig').classList.remove('hop');
     $('#vc_bubble').classList.remove('swap');
     $('#vc_bubble').textContent = voice.ask;
+    $('.vc-bubble').classList.toggle('waiting', !voice.ask);
     $('#vc_hint').classList.remove('swap');
     $('#vc_hint').textContent = voiceIdleHint();
     $('#vcMicBtn').classList.toggle('hidden', !SpeechRec);
@@ -2641,25 +2651,32 @@
     if (!requireSession()) return;
     const overlay = $('#voiceSheet');
     if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
-    // 开场白：缓存里有 Claude 写好的就直接用，没有就先用本地拼的那句顶着。
+    // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，气泡里先只有跳动的小点。
+    // 麦克风不等：照样马上开始听。
     const ctx = voiceGreetContext();
     const sig = voiceGreetSig(ctx);
     const cached = voiceGreet.sig === sig ? voiceGreet.text : '';
-    voice.ask = cached || localVoiceGreeting(ctx);
+    voice.ask = cached;
     const openSeq = ++voice.openSeq;
     resetVoice();
     openSheet('#voiceSheet');
     // 必须在这次点击里同步启动，Safari 才给麦克风。
     if (SpeechRec) startVoiceListening();
     if (cached) return;
-    fetchVoiceGreeting(ctx, sig).then((text) => {
-      if (!text || openSeq !== voice.openSeq) return;
-      // 气泡里还是开场白、而且还没开口（输入框是空的）才换：人已经在回答了，问题就别变。
-      // 换不了的时候只记下来，下次回到开场白时用。
-      const showing = $('#vc_bubble').textContent === voice.ask && !$('#vc_text').value;
-      voice.ask = text;
-      if (showing) voiceGo(voice.state, () => setVoiceBubble(text));
-    });
+    // 等 Claude 那句。接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
+    let settled = false;
+    let timer = 0;
+    const settle = (text) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (openSeq !== voice.openSeq) return;
+      voice.ask = text || localVoiceGreeting(ctx);
+      // 气泡这会儿在显示别的（在算、出了结果、报了错）就不动它，回到开场白时再用。
+      if ($('.vc-bubble').classList.contains('waiting')) voiceGo(voice.state, showVoiceAsk);
+    };
+    timer = setTimeout(() => settle(''), VOICE_GREET_WAIT_MS);
+    fetchVoiceGreeting(ctx, sig).then(settle);
   }
   function closeVoice() {
     const overlay = $('#voiceSheet');
@@ -2732,7 +2749,7 @@
       $('#vc_text').value = '';
       syncVoiceCompose();
     });
-    setVoiceBubble(voice.ask);
+    showVoiceAsk();
     setVoiceHint('在听…说完停一下，或者再点一下');
   }
   function handleVoiceMic() {
@@ -2794,6 +2811,7 @@
   }
   // 气泡里的合计从 0 数上去。
   function voiceCountUp(total) {
+    $('.vc-bubble').classList.remove('waiting');
     const el = $('#vc_bubble');
     swapText(el, e => { e.innerHTML = '一共 <b>0</b> 大卡，要记下来吗？'; });
     const b = el.querySelector('b');
@@ -3169,7 +3187,7 @@
       stopVoiceRec();
       if (voice.state !== 'idle' || voice.items || !$('#vc_error').classList.contains('hidden')) {
         voiceGo('idle', clearVoiceResult);
-        setVoiceBubble(voice.ask);
+        showVoiceAsk();
         setVoiceHint(voiceIdleHint());
       }
     });
