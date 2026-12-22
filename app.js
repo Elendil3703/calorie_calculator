@@ -2361,21 +2361,7 @@
   // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  // lingering / prime：只在 iPhone 上用，见下面 VOICE_IOS_MODE。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [], lingering: null, prime: null };
-  // iOS 27 的 Safari 有个系统 bug（WebKit 321436）：每次启动浏览器只有第一次识别听得到声音，
-  // 之后的识别显示在听、麦克风也亮着，但一个字都不出，也不报错。iPhone 上所有浏览器都是这个内核。
-  // bug 讨论里有人报告管用的绕法，两条要同时满足：
-  //   1. 每次开始识别前先用系统语音说一句短话，等它说完再 start()；
-  //   2. 识别不能被 stop() / abort() 打断，只能等它自己结束。
-  // 所以 iPhone 上：不想听了只是「放手」（voice.lingering 记着它，结果不再理会），让它自己停；
-  // 放手后又要听，而它还没停，就把它接回来继续用。太久没动静的才 abort（多半已经聋了）。
-  const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const VOICE_IOS_MODE = !!SpeechRec && IS_IOS && 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
-  const VOICE_PRIME_TEXT = '你说';      // 开始听之前小猪说的那句
-  const VOICE_PRIME_WAIT_MS = 3000;     // 那句最多等这么久（静音、语音队列卡住时等不到结束）
-  const VOICE_DEAF_MS = 15000;          // 识别这么久没出过一个字，就当它聋了
-  const VOICE_HINT_LISTENING = '在听…说完停一下，或者再点一下';
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2688,63 +2674,9 @@
     setVoiceState('idle');
   }
   function stopVoiceRec() {
-    cancelVoicePrime();
     const rec = voice.rec;
     voice.rec = null;
-    if (!rec) return;
-    // iPhone 上不能打断，放手让它自己结束（见 VOICE_IOS_MODE）。
-    if (VOICE_IOS_MODE) { voice.lingering = rec; return; }
-    try { rec.abort(); } catch (_) {}
-  }
-  // iPhone：开始听之前先说一句，说完（或者等不到）再调 done。
-  function primeVoice(done) {
-    cancelVoicePrime();
-    const p = { timer: 0, done: false, utter: null };
-    voice.prime = p;
-    const finish = () => {
-      if (p.done) return;
-      p.done = true;
-      clearTimeout(p.timer);
-      if (voice.prime !== p) return;
-      voice.prime = null;
-      done();
-    };
-    p.timer = setTimeout(() => {
-      try { window.speechSynthesis.cancel(); } catch (_) {}
-      finish();
-    }, VOICE_PRIME_WAIT_MS);
-    try {
-      const synth = window.speechSynthesis;
-      const u = new window.SpeechSynthesisUtterance(VOICE_PRIME_TEXT);
-      u.lang = 'zh-CN';
-      u.onend = finish;
-      u.onerror = finish;
-      p.utter = u; // 留着引用，不然 Safari 可能把它回收掉，结束事件就不来了
-      if (synth.speaking || synth.pending) synth.cancel();
-      synth.speak(u);
-    } catch (_) {
-      finish();
-    }
-  }
-  function cancelVoicePrime() {
-    const p = voice.prime;
-    if (!p) return;
-    voice.prime = null;
-    p.done = true;
-    clearTimeout(p.timer);
-    try { window.speechSynthesis.cancel(); } catch (_) {}
-  }
-  // iPhone：识别太久没出字。还在用的那个告诉用户，放手的那个直接收掉。
-  function voiceRecDeaf(rec) {
-    const active = voice.rec === rec;
-    if (active) voice.rec = null;
-    if (voice.lingering === rec) voice.lingering = null;
-    try { rec.abort(); } catch (_) {}
-    if (!active) return;
-    voice.seq++;
-    voiceGo('idle');
-    setVoiceBubble('没听到声音');
-    setVoiceHint('再点一下麦克风试试，或者用键盘上的听写');
+    if (rec) { try { rec.abort(); } catch (_) {} }
   }
   function openVoice() {
     if (!requireSession()) return;
@@ -2761,7 +2693,7 @@
     resetVoice();
     openSheet('#voiceSheet');
     fitVoiceText(false);
-    // 必须在这次点击里同步启动，Safari 才给麦克风（iPhone 上是同步发起小猪那句话）。
+    // 必须在这次点击里同步启动，Safari 才给麦克风。
     if (SpeechRec) startVoiceListening();
     if (cached) return;
     // 等 Claude 那句。接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
@@ -2803,38 +2735,6 @@
     if (!SpeechRec || voice.state === 'thinking') return;
     stopVoiceRec();
     const seq = ++voice.seq;
-    const showListening = (hint) => {
-      voiceGo('listening', () => {
-        clearVoiceResult();
-        setVoiceText('');
-      });
-      showVoiceAsk();
-      setVoiceHint(hint);
-    };
-    if (!VOICE_IOS_MODE) {
-      if (beginVoiceRec(seq)) showListening(VOICE_HINT_LISTENING);
-      return;
-    }
-    // iPhone：上一次识别还没自己停，接回来继续用；它之前听到的那些不算数。
-    const old = voice.lingering;
-    if (old) {
-      voice.lingering = null;
-      voice.rec = old;
-      voice.recError = '';
-      old._seq = seq;
-      old._skip = old._heard || '';
-      showListening(VOICE_HINT_LISTENING);
-      return;
-    }
-    // 先说一句再开始听。说话要在这次点击里同步发起，Safari 才让出声。
-    showListening('马上开始听…');
-    primeVoice(() => {
-      if (seq !== voice.seq) return;
-      if (beginVoiceRec(seq)) setVoiceHint(VOICE_HINT_LISTENING);
-    });
-  }
-  // 新开一次识别。成功返回 true；失败时自己报错，返回 false。
-  function beginVoiceRec(seq) {
     let rec;
     try {
       rec = new SpeechRec();
@@ -2844,37 +2744,19 @@
       rec.maxAlternatives = 1;
     } catch (e) {
       showVoiceError('语音识别启动失败：' + (e.message || e));
-      return false;
+      return;
     }
-    // _seq：它属于哪一轮；_heard：到现在听到的全部；_skip：接回来之前听到的那段，显示时去掉。
-    rec._seq = seq;
-    rec._heard = '';
-    rec._skip = '';
-    rec._timer = 0;
-    const watch = () => {
-      if (!VOICE_IOS_MODE) return;
-      clearTimeout(rec._timer);
-      rec._timer = setTimeout(() => voiceRecDeaf(rec), VOICE_DEAF_MS);
-    };
     voice.rec = rec;
     voice.recError = '';
     rec.onresult = (e) => {
+      if (voice.rec !== rec) return;
       let t = '';
       for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
-      rec._heard = t;
-      watch();
-      if (voice.rec !== rec) return;
-      if (rec._skip) {
-        if (t.startsWith(rec._skip)) t = t.slice(rec._skip.length).replace(/^[\s，。,.！!？?]+/, '');
-        else rec._skip = '';
-      }
       setVoiceText(t);
     };
     rec.onerror = (e) => { if (voice.rec === rec) voice.recError = e.error || 'unknown'; };
     rec.onend = () => {
-      clearTimeout(rec._timer);
-      if (voice.lingering === rec) { voice.lingering = null; return; }
-      if (voice.rec !== rec || rec._seq !== voice.seq) return;
+      if (voice.rec !== rec || seq !== voice.seq) return;
       voice.rec = null;
       const text = $('#vc_text').value.trim();
       const err = voice.recError;
@@ -2899,30 +2781,18 @@
     } catch (e) {
       voice.rec = null;
       showVoiceError('语音识别启动失败：' + (e.message || e));
-      return false;
+      return;
     }
-    watch();
-    return true;
+    voiceGo('listening', () => {
+      clearVoiceResult();
+      setVoiceText('');
+    });
+    showVoiceAsk();
+    setVoiceHint('在听…说完停一下，或者再点一下');
   }
   function handleVoiceMic() {
     if (voice.state === 'thinking') return;
-    const goIdle = (bubble) => {
-      voice.seq++;
-      stopVoiceRec();
-      voiceGo('idle');
-      if (bubble) setVoiceBubble(bubble);
-      setVoiceHint(voiceIdleHint());
-    };
-    // 小猪那句还没说完又点了一下：不听了。
-    if (voice.state === 'listening' && voice.prime) { goIdle(''); return; }
     if (voice.state === 'listening' && voice.rec) {
-      if (VOICE_IOS_MODE) {
-        // iPhone 上不能 stop()：已经出来的字直接拿去用，识别放手让它自己停。
-        const text = $('#vc_text').value.trim();
-        if (text) processVoiceText(text);
-        else goIdle('没听清，再说一次？');
-        return;
-      }
       // 手动结束：stop() 会把已经听到的交出来，随后触发 onend 去处理。
       try { voice.rec.stop(); } catch (_) {}
       return;
