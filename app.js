@@ -57,6 +57,8 @@
   let dailyExercise = 0;
   let todayEntries = [];
   let historyData = {};
+  // 过去 30 天每天吃过的东西：date → [{ name, calories }]。只给小猪做分析用，和 historyData 一起填。
+  let historyFoods = {};
   // 过去 30 天的 daily_exercise 快照（没行 = 当天用 profile.exercise 默认值）。
   let historyExercise = {};
   // 过去 30 天的 daily_deficit 快照。没行 = 那一天没快照，
@@ -802,9 +804,11 @@
     todayEntries = entries || [];
 
     historyData = {};
+    historyFoods = {};
     fridgeUseHistory = {};
     for (const row of (hist || [])) {
       historyData[row.date] = (historyData[row.date] || 0) + Number(row.calories);
+      (historyFoods[row.date] = historyFoods[row.date] || []).push({ name: row.name, calories: Number(row.calories) });
       countFridgeUse(fridgeUseHistory, row);
     }
     historyExercise = {};
@@ -891,6 +895,20 @@
   async function updateEntryCalories(id, calories) {
     const { data, error } = await sb.from('entries')
       .update({ calories }).eq('id', id).select().single();
+    if (error) {
+      if (isAuthError(error)) { await forceReauth('会话已过期，请重新登录'); return null; }
+      alert('保存失败：' + error.message);
+      return null;
+    }
+    const idx = todayEntries.findIndex(e => e.id === id);
+    if (idx >= 0) todayEntries[idx] = data;
+    return data;
+  }
+  // 小猪用：一次改名字和 / 或热量。patch 里有什么改什么。
+  async function updateEntryFields(id, patch) {
+    if (!requireSession()) return null;
+    const { data, error } = await sb.from('entries')
+      .update(patch).eq('id', id).select().single();
     if (error) {
       if (isAuthError(error)) { await forceReauth('会话已过期，请重新登录'); return null; }
       alert('保存失败：' + error.message);
@@ -1635,6 +1653,7 @@
     if (date === currentDate) return;
     const sum = dayDetailTotal();
     if (sum > 0) historyData[date] = sum; else delete historyData[date];
+    historyFoods[date] = dayDetailEntries.map(e => ({ name: e.name, calories: Number(e.calories) }));
   }
   function dayExHintText(date) {
     const ex = dayExerciseInfo(date);
@@ -2363,108 +2382,17 @@
 
   // ---------- 语音记录 ----------
   // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，浏览器自带的语音识别（Web Speech API）把话转成字。
-  // 说了热量的（「拿铁 150 大卡」）直接记；没说热量的（「一碗米饭」）交给 AI 估算，走的是同一个边缘函数。
+  // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Haiku），连同今天的记录、冰箱和最近几天的数据。
+  // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
+  // 有操作的先列出来，点了确定才真的写库。前端不按字面去猜这句话是什么意思，全听小猪的。
   // 浏览器不支持语音识别时，输入框照样能打字，或者用键盘上的听写。
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
   // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0 };
-
-  // 中文数字 → 数值，只管整数：「一百五十」「两百」「三千二」「一百零五」「二五零」。认不出返回 NaN。
-  const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-  const CN_UNITS = { 十: 10, 百: 100, 千: 1000 };
-  function cnToNumber(str) {
-    if (!str) return NaN;
-    if (str.length > 1 && /^[零〇一二两三四五六七八九]+$/.test(str)) {
-      return Number(Array.from(str).map(c => CN_DIGITS[c]).join('')); // 逐位念：「二五零」
-    }
-    let total = 0, section = 0, num = 0, hasNum = false, lastUnit = 1, afterZero = false;
-    for (const ch of str) {
-      if (ch in CN_DIGITS) {
-        num = CN_DIGITS[ch]; hasNum = true;
-        if (num === 0) afterZero = true;
-      } else if (ch in CN_UNITS) {
-        const u = CN_UNITS[ch];
-        section += (hasNum ? num : 1) * u; // 「十二」开头省掉的「一」
-        num = 0; hasNum = false; lastUnit = u; afterZero = false;
-      } else if (ch === '万') {
-        total += (section + num) * 10000;
-        section = 0; num = 0; hasNum = false; lastUnit = 10000; afterZero = false;
-      } else {
-        return NaN;
-      }
-    }
-    // 末尾省掉单位：「一百五」= 150，「三千二」= 3200；「一百零五」是 105。
-    if (hasNum) section += (lastUnit >= 100 && !afterZero) ? num * lastUnit / 10 : num;
-    return total + section;
-  }
-  // 能量单位。「卡」后面跟着「布」的是卡布奇诺，不算。
-  const VOICE_UNIT = '大卡|千卡|卡路里|千焦|kcal|kj|卡(?!布)';
-  function normalizeVoiceText(text) {
-    let t = String(text || '').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).trim();
-    // 能量单位前面的中文数字换成阿拉伯数字，别处的（「两个鸡腿」）不动。
-    // 前面紧挨着阿拉伯数字的不算（「150千卡」里的「千」是单位的一部分）。
-    t = t.replace(new RegExp('(^|[^\\d.])([零〇一二两三四五六七八九十百千万]+)\\s*(' + VOICE_UNIT + ')', 'gi'), (m, pre, cn, unit) => {
-      // 「五百千卡」会被贪婪匹配成「五百千」+「卡」：前面已经是个 ≥10 的数时，这个「千」属于单位。
-      if (unit === '卡' && cn.length > 1 && cn.endsWith('千')) {
-        const head = cnToNumber(cn.slice(0, -1));
-        if (isFinite(head) && head >= 10) return pre + head + '千卡';
-      }
-      const n = cnToNumber(cn);
-      return isFinite(n) && n > 0 ? pre + n + unit : m;
-    });
-    return t;
-  }
-  // 名称两头的口水词：「我刚吃了…」「…的热量大概是」。
-  function cleanVoiceName(str) {
-    return String(str || '')
-      .replace(/^[\s，,。、；;:：]+/, '')
-      .replace(/^(我)?(今天|刚刚|刚才|刚|早上|中午|晚上|下午)?(吃了|喝了|吃|喝)?/, '')
-      .replace(/((的)?(热量|能量)|大概|大约|差不多|约|一共|总共|是|有|为|共|[\s:：=，,。、])+$/, '')
-      .trim();
-  }
-  // 把一句话拆成「说了热量的」和「没说热量的」。
-  // 返回 { direct: [{name, calories, detail}], rest: '交给 AI 估算的描述' }。
-  // 整句里一个能量数字都没有时原样交给 AI，和在「AI 估算」里打同样的字结果一致。
-  function parseVoiceText(text) {
-    const norm = normalizeVoiceText(text).replace(/[。.！!？?\s]+$/, '');
-    const energy = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(' + VOICE_UNIT + ')', 'gi');
-    if (!norm) return { direct: [], rest: '' };
-    if (!energy.test(norm)) return { direct: [], rest: norm };
-    const direct = [];
-    const rest = [];
-    let prevWasRest = false; // 上一小句整句都没带热量
-    for (const clause of norm.split(/[，,。；;、！!？?\n]+|还有|然后|另外|以及|外加/)) {
-      const c = clause.trim();
-      if (!c) continue;
-      energy.lastIndex = 0;
-      const matches = Array.from(c.matchAll(energy));
-      // 「两个鸡腿每个 200 大卡」这种要做乘法，交给 AI 算。
-      if (matches.length === 0 || c.includes('每')) { rest.push(c); prevWasRest = matches.length === 0; continue; }
-      let pos = 0;
-      matches.forEach((m, i) => {
-        const n = parseFloat(m[1]);
-        const isKj = /千焦|kj/i.test(m[2]);
-        const kcal = round1(isKj ? n * KJ_TO_KCAL : n);
-        let name = cleanVoiceName(c.slice(pos, m.index));
-        pos = m.index + m[0].length;
-        // 热量说在前面：「150 大卡的拿铁」
-        if (!name && i === matches.length - 1) {
-          const tail = c.slice(pos).match(/^\s*的\s*(.+)$/);
-          if (tail) { name = cleanVoiceName(tail[1]); pos = c.length; }
-        }
-        // 名字在上一小句：「一杯拿铁，热量是 150 大卡」
-        if (!name && i === 0 && prevWasRest) name = cleanVoiceName(rest.pop());
-        if (!(n > 0) || kcal > 10000) return;
-        direct.push({ name: name || '未命名', calories: kcal, detail: isKj ? `${round1(n)} kJ` : `${round1(n)} 大卡` });
-      });
-      prevWasRest = false;
-      const tail = cleanVoiceName(c.slice(pos));
-      if (tail) rest.push(tail);
-    }
-    return { direct, rest: rest.join('，') };
-  }
+  // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
+  // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2615,6 +2543,24 @@
   function syncVoiceCompose() {
     $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '');
   }
+  // 输入框跟着内容长高，最多 5 行（CSS 的 max-height），再多就在框里滚。
+  // toEnd：字是识别 / 代码填进去的，滚到最后一行，让刚说的那几个字一直看得见。
+  function fitVoiceText(toEnd) {
+    const el = $('#vc_text');
+    const top = el.scrollTop;
+    // 改高度前先量：把高度设回 auto 会让浏览器把滚动位置清零，所以量完要自己放回去。
+    const atEnd = toEnd || el.selectionEnd === el.value.length;
+    el.style.height = 'auto';
+    const h = el.scrollHeight;
+    // 空的时候用 CSS 的一行高（窄屏上占位文字会折行，不能按它量）；弹层还没显示时也量不出来。
+    el.style.height = el.value && h > 0 ? Math.min(h, 136) + 'px' : '';
+    el.scrollTop = atEnd ? el.scrollHeight : top;
+  }
+  function setVoiceText(text) {
+    $('#vc_text').value = text;
+    syncVoiceCompose();
+    fitVoiceText(true);
+  }
   // 把开场白放进气泡；Claude 那句还没回来（voice.ask 是空的）就只显示跳动的小点。
   function showVoiceAsk() {
     if (voice.ask) { setVoiceBubble(voice.ask); return; }
@@ -2626,6 +2572,9 @@
     voice.items = null;
     $('#vc_result_wrap').classList.add('hidden');
     $('#vc_items').innerHTML = '';
+    $('#vc_asked').classList.add('hidden');
+    $('#vc_detail').classList.add('hidden');
+    $('#vc_detail').textContent = '';
     $('#vc_error').classList.add('hidden');
     $('#vc_error').textContent = '';
   }
@@ -2636,8 +2585,7 @@
     voice.seq++;
     stopVoiceRec();
     clearVoiceResult();
-    $('#vc_text').value = '';
-    syncVoiceCompose();
+    setVoiceText('');
     $('.vc-pig').classList.remove('hop');
     $('#vc_bubble').classList.remove('swap');
     $('#vc_bubble').textContent = voice.ask;
@@ -2663,8 +2611,10 @@
     const cached = voiceGreet.sig === sig ? voiceGreet.text : '';
     voice.ask = cached;
     const openSeq = ++voice.openSeq;
+    voice.dialog = [];
     resetVoice();
     openSheet('#voiceSheet');
+    fitVoiceText(false);
     // 必须在这次点击里同步启动，Safari 才给麦克风。
     if (SpeechRec) startVoiceListening();
     if (cached) return;
@@ -2724,8 +2674,7 @@
       if (voice.rec !== rec) return;
       let t = '';
       for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
-      $('#vc_text').value = t;
-      syncVoiceCompose();
+      setVoiceText(t);
     };
     rec.onerror = (e) => { if (voice.rec === rec) voice.recError = e.error || 'unknown'; };
     rec.onend = () => {
@@ -2751,8 +2700,7 @@
     }
     voiceGo('listening', () => {
       clearVoiceResult();
-      $('#vc_text').value = '';
-      syncVoiceCompose();
+      setVoiceText('');
     });
     showVoiceAsk();
     setVoiceHint('在听…说完停一下，或者再点一下');
@@ -2777,41 +2725,209 @@
     setVoiceBubble('哎呀，出了点问题');
     setVoiceHint(SpeechRec ? '点麦克风重说，或者改一改上面的字' : '改一改上面的字再试');
   }
-  function renderVoiceItems(items, model, reasoning) {
+  // ---- 小猪（pig-agent）----
+  // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
+  // refs 记下编号对应的真实 id，回来后按它找，对不上的操作直接丢掉。
+  function pigRequestBody(text) {
+    const d = new Date();
+    const refs = { entries: {}, fridge: {} };
+    const entries = todayEntries.slice(0, 40).reverse().map((e, i) => {
+      const ref = 'e' + (i + 1);
+      refs.entries[ref] = e.id;
+      return { ref, time: formatTime(e.created_at), name: String(e.name || ''), calories: Math.round(Number(e.calories) || 0) };
+    });
+    const fridge = fridgeItems.slice(0, 60).map((it, i) => {
+      const ref = 'f' + (i + 1);
+      refs.fridge[ref] = it.id;
+      const vol = volumeInfo(it);
+      return {
+        ref, name: String(it.name || ''), kcal: Number(it.kcal) || 0, basis: it.basis,
+        expiry: it.expiry_date || null, total: vol ? vol.total : null, used: vol ? vol.used : null,
+      };
+    });
+    // 最近 14 天里有记录的那些天，旧的在前。消耗 = BMR + 当天运动量，和统计页同一个口径。
+    const days = [];
+    for (let i = 14; i >= 1; i--) {
+      const date = daysAgoStr(i);
+      const eaten = historyData[date] || 0;
+      if (eaten <= 0) continue;
+      const ex = historyExercise[date] != null ? historyExercise[date] : (profile ? profile.exercise : 0);
+      days.push({
+        date, eaten: Math.round(eaten), burn: profile ? Math.round(profile.bmr + ex) : null, cheat: cheatDays.has(date),
+        foods: (historyFoods[date] || []).slice(0, 15).map(f => ({ name: String(f.name || ''), calories: Math.round(f.calories || 0) })),
+      });
+    }
+    const target = Math.round(targetIntake());
+    return {
+      refs,
+      body: {
+        text,
+        now: `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`,
+        date: currentDate || todayStr(),
+        weekday: '周' + '日一二三四五六'[d.getDay()],
+        target: target > 0 ? target : null,
+        eaten: Math.round(entriesTotal(todayEntries)),
+        cheat: cheatDays.has(currentDate || todayStr()),
+        entries, fridge, days,
+        dialog: voice.dialog.slice(-8),
+      },
+    };
+  }
+  async function requestPigAgent(body) {
+    let res;
+    try {
+      res = await sb.functions.invoke('pig-agent', { body });
+    } catch (e) {
+      throw new Error('网络异常：' + (e.message || e));
+    }
+    const { data, error } = res;
+    if (error) {
+      // 边缘函数回了非 2xx：把响应体里的 error / detail 读出来。
+      let msg = error.message || '小猪没回应';
+      let detail = '';
+      try {
+        const ctx = error.context;
+        if (ctx && typeof ctx.json === 'function') {
+          const b = await ctx.json();
+          if (b && b.error) msg = b.error;
+          if (b && b.detail) detail = b.detail;
+        }
+      } catch (_) {}
+      console.error('pig-agent failed:', msg, detail);
+      throw new Error(detail ? `${msg}\n${detail}` : msg);
+    }
+    if (!data || typeof data !== 'object') throw new Error('小猪返回格式异常');
+    return {
+      say: typeof data.say === 'string' ? data.say.trim() : '',
+      detail: typeof data.detail === 'string' ? data.detail.trim() : '',
+      actions: Array.isArray(data.actions) ? data.actions : [],
+    };
+  }
+  // 把小猪回的操作（用短编号）换成能直接执行的：找到真实的那条记录 / 冰箱条目，找不到的丢掉，
+  // 改了等于没改的也丢掉。kind：add / update / delete 是今天的记录，fridge_* 是冰箱。
+  function resolvePigActions(raw, refs) {
+    const out = [];
+    const str = v => (typeof v === 'string' ? v.trim() : '');
+    for (const a of raw) {
+      if (!a || typeof a !== 'object') continue;
+      if (a.type === 'add_entry') {
+        const item = a.fridge_ref ? fridgeItems.find(it => it.id === refs.fridge[a.fridge_ref]) : null;
+        const amount = Number(a.amount);
+        if (item && isFinite(amount) && amount > 0) {
+          const per = item.basis === 'per_serving';
+          const kcal = per ? amount * Number(item.kcal) : (amount / 100) * Number(item.kcal);
+          out.push({ kind: 'add', name: item.name, calories: round1(kcal), fridgeId: item.id, amount: round1(amount),
+            note: `冰箱 · ${round1(amount)}${per ? ' 份' : 'g'}` });
+          continue;
+        }
+        const name = str(a.name), calories = Number(a.calories);
+        if (!name || a.calories == null || !isFinite(calories) || calories < 0) continue;
+        out.push({ kind: 'add', name, calories: round1(calories), estimated: a.estimated !== false });
+      } else if (a.type === 'update_entry' || a.type === 'delete_entry') {
+        const entry = todayEntries.find(e => e.id === refs.entries[a.ref]);
+        if (!entry) continue;
+        if (a.type === 'delete_entry') { out.push({ kind: 'delete', entry }); continue; }
+        const patch = {};
+        const name = str(a.name);
+        if (name && name !== entry.name) patch.name = name;
+        if (a.calories != null && isFinite(Number(a.calories)) && Number(a.calories) >= 0
+          && round1(Number(a.calories)) !== round1(entry.calories)) patch.calories = round1(Number(a.calories));
+        if (Object.keys(patch).length) out.push({ kind: 'update', entry, patch });
+      } else if (a.type === 'add_fridge') {
+        const name = str(a.name), kcal = Number(a.kcal);
+        if (!name || !isFinite(kcal) || kcal <= 0) continue;
+        out.push({ kind: 'fridge_add', name, kcal: round1(kcal),
+          basis: a.basis === 'per_100g' ? 'per_100g' : 'per_serving',
+          expiry: /^\d{4}-\d{2}-\d{2}$/.test(str(a.expiry)) ? a.expiry : null });
+      } else if (a.type === 'update_fridge' || a.type === 'delete_fridge') {
+        const item = fridgeItems.find(it => it.id === refs.fridge[a.ref]);
+        if (!item) continue;
+        if (a.type === 'delete_fridge') { out.push({ kind: 'fridge_delete', item }); continue; }
+        const patch = {};
+        const name = str(a.name);
+        if (name && name !== item.name) patch.name = name;
+        if (a.kcal != null && isFinite(Number(a.kcal)) && Number(a.kcal) > 0
+          && round1(Number(a.kcal)) !== round1(item.kcal)) patch.kcal = round1(Number(a.kcal));
+        if ((a.basis === 'per_100g' || a.basis === 'per_serving') && a.basis !== item.basis) {
+          patch.basis = a.basis;
+          patch.volume_used_ml = 0; // 计量方式变了，旧的已用量单位对不上（和冰箱编辑表单同一条规则）
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(str(a.expiry)) && a.expiry !== item.expiry_date) patch.expiry_date = a.expiry;
+        if (Object.keys(patch).length) out.push({ kind: 'fridge_update', item, patch });
+      }
+    }
+    return out;
+  }
+  const isVoiceAdd = it => it.kind === 'add';
+  // 待确认的操作列成一张清单：记的、改的（原来 → 现在）、删的（划掉）、冰箱的。返回新记的那几条的合计。
+  function renderVoiceItems(items) {
     const ul = $('#vc_items');
     ul.innerHTML = '';
+    const basisText = b => (b === 'per_serving' ? '每份' : '每 100g');
     items.forEach((it, i) => {
+      let cls = 'direct', ico = 'flame', title = '', note = '', kcal = null, old = null;
+      if (it.kind === 'add') {
+        title = it.name; kcal = it.calories; note = it.note || '';
+        if (it.fridgeId) { cls = 'fridge'; ico = 'fridge'; } else if (it.estimated) { cls = 'ai'; ico = 'sparkles'; }
+      } else if (it.kind === 'update') {
+        cls = 'edit'; ico = 'pencil';
+        title = it.patch.name || it.entry.name;
+        if (it.patch.name) note = `原来叫「${it.entry.name}」`;
+        kcal = it.patch.calories != null ? it.patch.calories : it.entry.calories;
+        if (it.patch.calories != null) old = it.entry.calories;
+      } else if (it.kind === 'delete') {
+        cls = 'del'; ico = 'trash'; title = it.entry.name; kcal = it.entry.calories; note = '删掉这条记录';
+      } else if (it.kind === 'fridge_add') {
+        cls = 'fridge'; ico = 'fridge'; title = it.name; kcal = it.kcal;
+        note = `放进冰箱 · ${basisText(it.basis)}` + (it.expiry ? ` · ${it.expiry} 到期` : '');
+      } else if (it.kind === 'fridge_update') {
+        cls = 'edit'; ico = 'pencil';
+        const p = it.patch;
+        title = p.name || it.item.name;
+        kcal = p.kcal != null ? p.kcal : it.item.kcal;
+        if (p.kcal != null) old = it.item.kcal;
+        const bits = ['冰箱 · ' + basisText(p.basis || it.item.basis)];
+        if (p.name) bits.push(`原来叫「${it.item.name}」`);
+        if (p.expiry_date) bits.push(`${p.expiry_date} 到期`);
+        note = bits.join(' · ');
+      } else if (it.kind === 'fridge_delete') {
+        cls = 'del'; ico = 'trash'; title = it.item.name; kcal = it.item.kcal;
+        note = `从冰箱删掉 · ${basisText(it.item.basis)}`;
+      }
       const li = document.createElement('li');
       li.style.setProperty('--k', i);
+      if (cls === 'del') li.classList.add('del');
       const lead = document.createElement('span');
-      lead.className = 'lead ' + (it.source === 'ai' ? 'ai' : 'direct');
-      lead.appendChild(icon(it.source === 'ai' ? 'sparkles' : 'flame'));
+      lead.className = 'lead ' + cls;
+      lead.appendChild(icon(ico));
       const name = document.createElement('span');
       name.className = 'name';
-      name.textContent = it.name;
-      const kcal = document.createElement('span');
-      kcal.className = 'kcal';
-      kcal.textContent = fmt(it.calories);
+      const t = document.createElement('span');
+      t.textContent = title;
+      name.appendChild(t);
+      if (note) { const sm = document.createElement('small'); sm.textContent = note; name.appendChild(sm); }
+      const k = document.createElement('span');
+      k.className = 'kcal';
+      if (old != null) { const d = document.createElement('del'); d.textContent = fmt(old); k.appendChild(d); }
+      k.appendChild(document.createTextNode(fmt(kcal)));
       li.appendChild(lead);
       li.appendChild(name);
-      li.appendChild(kcal);
+      li.appendChild(k);
       ul.appendChild(li);
     });
     let k = items.length;
-    const total = items.reduce((s, it) => s + Number(it.calories), 0);
+    const adds = items.filter(isVoiceAdd);
+    const allAdds = adds.length === items.length;
+    const total = adds.reduce((s, it) => s + Number(it.calories), 0);
     const totalEl = $('#vc_total');
     $('#vc_kcal').textContent = fmt(total);
-    totalEl.classList.toggle('hidden', items.length < 2);
-    if (items.length >= 2) totalEl.style.setProperty('--k', k++);
-    const box = $('#vc_reasoning');
-    box.open = false;
-    box.classList.toggle('hidden', !reasoning);
-    if (reasoning) {
-      $('#vc_model').textContent = model || '未知模型';
-      $('#vc_reasoning_text').textContent = reasoning;
-      box.style.setProperty('--k', k++);
-    }
-    $('#vcAddBtn').style.setProperty('--k', k);
+    const showTotal = allAdds && adds.length >= 2;
+    totalEl.classList.toggle('hidden', !showTotal);
+    if (showTotal) totalEl.style.setProperty('--k', k++);
+    $('#vc_reasoning').classList.add('hidden');
+    const btn = $('#vcAddBtn');
+    btn.textContent = allAdds ? '添加' : '确定';
+    btn.style.setProperty('--k', k);
     return total;
   }
   // 气泡里的合计从 0 数上去。
@@ -2832,73 +2948,154 @@
     };
     voice.countRaf = requestAnimationFrame(step);
   }
+  // 一条操作写成一句话，记进对话上下文里（小猪下一句要知道自己上一句打算干什么）。
+  function describeVoiceItem(it) {
+    if (it.kind === 'add') return `记「${it.name}」${fmt(it.calories)} 大卡`;
+    if (it.kind === 'update') return `把「${it.entry.name}」改成${it.patch.name ? `「${it.patch.name}」` : ''}${it.patch.calories != null ? ` ${fmt(it.patch.calories)} 大卡` : ''}`;
+    if (it.kind === 'delete') return `删掉「${it.entry.name}」`;
+    if (it.kind === 'fridge_add') return `把「${it.name}」放进冰箱`;
+    if (it.kind === 'fridge_update') return `改冰箱里的「${it.item.name}」`;
+    return `从冰箱删掉「${it.item.name}」`;
+  }
+  // 等确认的清单。
+  function showVoicePlan(items, say) {
+    let total = 0;
+    voiceGo('result', () => {
+      clearVoiceResult();
+      voice.items = items;
+      total = renderVoiceItems(items);
+      $('#vc_result').classList.remove('hidden');
+      $('.vc-foot').classList.remove('hidden');
+      $('#vc_result_wrap').classList.remove('hidden');
+    });
+    if (items.every(isVoiceAdd)) voiceCountUp(total);
+    else setVoiceBubble(say || '这样改，对吗？');
+    setVoiceHint(SpeechRec ? '不对的话，点麦克风重说' : '不对的话，改一改上面的字');
+  }
   async function processVoiceText(text) {
     const seq = ++voice.seq;
     stopVoiceRec();
-    const { direct, rest } = parseVoiceText(text);
-    if (direct.length === 0 && !rest) {
+    text = String(text || '').trim().slice(0, 300);
+    if (!text.replace(/[。.！!？?，,\s]/g, '')) {
       voiceGo('idle', clearVoiceResult);
       setVoiceBubble('没听清，再说一次？');
       setVoiceHint(voiceIdleHint());
       return;
     }
-    const items = direct.map(d => ({ ...d, source: 'direct' }));
-    let model = '', reasoning = '';
-    if (rest) {
-      voiceGo('thinking', clearVoiceResult);
-      setVoiceBubble('我算一下');
-      setVoiceHint('正在估算热量');
-      try {
-        const r = await requestAiEstimate(rest, [], todayEntriesBrief());
-        if (seq !== voice.seq) return;
-        for (const it of r.items) items.push({ name: it.name, calories: it.calories, detail: 'AI 估算', source: 'ai' });
-        model = r.model; reasoning = r.reasoning;
-      } catch (e) {
-        if (seq !== voice.seq) return;
-        showVoiceError(e.message || String(e));
-        return;
-      }
+    voiceGo('thinking', clearVoiceResult);
+    setVoiceBubble('我想一下');
+    setVoiceHint('小猪在想…');
+    const { refs, body } = pigRequestBody(text);
+    let r;
+    try {
+      r = await requestPigAgent(body);
+      if (seq !== voice.seq) return;
+    } catch (e) {
+      if (seq !== voice.seq) return;
+      showVoiceError(e.message || String(e));
+      return;
     }
-    voice.items = items;
-    let total = 0;
-    voiceGo('result', () => {
+    const items = resolvePigActions(r.actions, refs);
+    voice.dialog.push({ role: 'user', text });
+    voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? '（打算：' + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
+    if (items.length) { showVoicePlan(items, r.say); return; }
+    // 小猪想动的那几条一条都对不上（编号是错的，或者改了等于没改）：别把它那句「要不要这么办」原样放出来。
+    if (r.actions.length) { r.say = '我没找到你说的那一条，再说清楚一点？'; r.detail = ''; }
+    // 只是回答：话放气泡里，多说的放下面的卡片。输入框清空，方便接着问；刚才问的那句写在卡片上面。
+    voiceGo('answer', () => {
       clearVoiceResult();
-      voice.items = items;
-      total = renderVoiceItems(items, model, reasoning);
+      setVoiceText('');
+      $('#vc_result').classList.add('hidden');
+      $('.vc-foot').classList.add('hidden');
+      $('#vc_asked').textContent = '你说：' + text;
+      $('#vc_asked').classList.remove('hidden');
+      $('#vc_detail').textContent = r.detail;
+      $('#vc_detail').classList.toggle('hidden', !r.detail);
       $('#vc_result_wrap').classList.remove('hidden');
     });
-    voiceCountUp(total);
-    setVoiceHint(SpeechRec ? '不对的话，点麦克风重说' : '不对的话，改一改上面的字');
+    setVoiceBubble(r.say || (r.detail ? '我看了一下' : '我没太听懂，换个说法试试？'));
+  }
+  // 从冰箱里吃：热量按冰箱那一项现在的数字算；开了余量追踪的顺手把进度加上（和首页「从冰箱选择」同一套算法）。
+  async function addEntryFromFridge(fridgeId, amount) {
+    const item = fridgeItems.find(it => it.id === fridgeId);
+    if (!item) return null;
+    const per = item.basis === 'per_serving';
+    const kcal = per ? amount * Number(item.kcal) : (amount / 100) * Number(item.kcal);
+    const detail = per
+      ? `${round1(amount)} 份 × ${round1(item.kcal)} 大卡/份 · 来自冰箱`
+      : `${round1(amount)}g × ${round1(item.kcal)} 大卡/100g · 来自冰箱`;
+    const payload = { name: item.name, calories: round1(kcal), mode: 'quantity', detail };
+    const vol = volumeInfo(item);
+    if (vol) { payload.fridge_item_id = item.id; payload.amount_ml = round1(amount); }
+    const entry = await addEntry(payload);
+    if (entry && vol) {
+      let newUsed = round1(vol.used + round1(amount));
+      if (newUsed >= vol.total) newUsed = round1(newUsed % vol.total);
+      await updateFridgeItem(item.id, { volume_used_ml: newUsed });
+    }
+    return entry;
+  }
+  // 点了确定：把清单里的操作挨个执行。返回 { done, added }：成功了几条、新记下的记录。
+  // 失败的那条由各自的写库函数弹提示，这里接着做后面的。
+  async function applyVoiceItems(items) {
+    let done = 0;
+    const added = [];
+    const plain = items.filter(it => it.kind === 'add' && !it.fridgeId);
+    if (plain.length) {
+      const rows = await addEntries(plain.map(it => ({
+        name: it.name,
+        calories: it.calories,
+        mode: it.estimated ? 'ai' : 'direct',
+        detail: it.estimated ? 'AI 估算' : `${round1(it.calories)} 大卡`,
+      })));
+      if (rows && rows.length) { added.push(...rows); done += rows.length; }
+    }
+    for (const it of items) {
+      if (it.kind === 'add' && it.fridgeId) {
+        const e = await addEntryFromFridge(it.fridgeId, it.amount);
+        if (e) { added.push(e); done++; }
+      } else if (it.kind === 'update') {
+        if (await updateEntryFields(it.entry.id, { ...it.patch })) done++;
+      } else if (it.kind === 'delete') {
+        await removeEntry(it.entry.id); // 开了余量追踪的会顺手把冰箱进度退回去
+        if (!todayEntries.some(e => e.id === it.entry.id)) done++;
+      } else if (it.kind === 'fridge_add') {
+        if (await addFridgeItem({ name: it.name, kcal: it.kcal, basis: it.basis, expiry_date: it.expiry, volume_total_ml: null })) done++;
+      } else if (it.kind === 'fridge_update') {
+        if (await updateFridgeItem(it.item.id, { ...it.patch })) done++;
+      } else if (it.kind === 'fridge_delete') {
+        await removeFridgeItem(it.item.id);
+        if (!fridgeItems.some(f => f.id === it.item.id)) done++;
+      }
+    }
+    return { done, added };
   }
   async function handleAddVoice() {
     if (!voice.items || voice.items.length === 0) return;
     const seq = voice.seq;
+    const items = voice.items;
     const btn = $('#vcAddBtn');
     btn.disabled = true;
     const old = btn.textContent;
-    btn.textContent = '添加中…';
-    const payloads = voice.items.map(it => ({
-      name: it.name,
-      calories: it.calories,
-      mode: it.source === 'ai' ? 'ai' : 'direct',
-      detail: it.detail,
-    }));
-    const entries = await addEntries(payloads);
+    btn.textContent = items.every(isVoiceAdd) ? '添加中…' : '处理中…';
+    const { done, added } = await applyVoiceItems(items);
     btn.disabled = false;
     btn.textContent = old;
-    if (!entries || entries.length === 0) return;
+    if (done === 0) return;
     renderToday();
-    showLastEntriesToast(entries);
+    renderFridge();
+    showLastEntriesToast(added);
     if (seq !== voice.seq || $('#voiceSheet').classList.contains('hidden')) return;
     // 小猪跳一下再收起。
     voice.items = null;
-    setVoiceBubble('记好啦！');
+    setVoiceBubble(done < items.length ? `做完了 ${done} 项，另外 ${items.length - done} 项没成` : (items.every(isVoiceAdd) ? '记好啦！' : '搞定啦！'));
     const pig = $('.vc-pig');
     pig.classList.remove('hop');
     void pig.offsetWidth;
     pig.classList.add('hop');
-    setTimeout(() => { if (seq === voice.seq) closeVoice(); }, 620);
+    setTimeout(() => { if (seq === voice.seq) closeVoice(); }, done < items.length ? 1600 : 620);
   }
+
 
   function updateQuantityPreview() {
     const amount = parseFloat($('#q_amount').value);
@@ -3178,6 +3375,16 @@
       $('#vc_text').blur();
       processVoiceText(text);
     };
+    // 常用的几句：点一下等于替用户说了这句话。
+    $$('#vc_quick .vc-chip').forEach(b => {
+      b.addEventListener('click', () => {
+        if (voice.state === 'thinking') return;
+        voice.seq++;
+        stopVoiceRec();
+        setVoiceText(b.dataset.q);
+        processVoiceText(b.dataset.q);
+      });
+    });
     $('#vcSendBtn').addEventListener('click', submitVoiceText);
     $('#vc_text').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
@@ -3186,10 +3393,13 @@
     });
     $('#vc_text').addEventListener('input', () => {
       syncVoiceCompose();
+      fitVoiceText(false);
       // 手动改了字：停掉识别，旧结果作废，等用户点「确定」或回车再算。
       if (voice.state === 'thinking') return;
       voice.seq++;
       stopVoiceRec();
+      // 小猪刚回答完（没有待确认的操作）：这是在接着问，回答留着不动。
+      if (voice.state === 'answer') return;
       if (voice.state !== 'idle' || voice.items || !$('#vc_error').classList.contains('hidden')) {
         voiceGo('idle', clearVoiceResult);
         showVoiceAsk();

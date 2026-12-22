@@ -775,6 +775,24 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   outline: none;
 }
 .compose input::placeholder { color: var(--label-3); }
+/* 多行的那种（小猪的输入框）：字多了自己长高，最多 5 行，再多就在框里滚动（高度由 app.js 的 fitVoiceText 设） */
+.compose textarea {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  max-height: 136px;
+  border: 0;
+  margin: 0;
+  padding: 13px 0;
+  background: transparent;
+  font-size: 17px;
+  line-height: 22px;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.compose textarea::placeholder { color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .ai-thumbs { display: flex; flex-wrap: wrap; gap: 10px; }
 .ai-thumbs:not(:empty) { margin-bottom: 14px; }
@@ -1520,10 +1538,10 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 @keyframes vc-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.3; } 30% { transform: translateY(-4px); opacity: 1; } }
 
 .vc-input { position: relative; }
-.vc-compose { margin-bottom: 0; }
+.vc-compose { margin-bottom: 0; align-items: flex-end; } /* 输入框变高时，发送按钮留在最后一行旁边 */
 .vc-send {
   width: 34px; height: 34px;
-  margin-right: 2px;
+  margin: 0 2px 8px 0;
   background: var(--green);
   color: #fff;
   font-size: 18px;
@@ -1534,6 +1552,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 }
 .vc-send .icon { stroke-width: 2.6; }
 .voice-sheet[data-state="idle"] .vc-compose.has-text .vc-send,
+.voice-sheet[data-state="answer"] .vc-compose.has-text .vc-send,
 .voice-sheet[data-state="error"] .vc-compose.has-text .vc-send { opacity: 1; transform: none; pointer-events: auto; }
 .voice-sheet .vc-compose.has-text .vc-send:active { transform: scale(0.9); }
 
@@ -1596,13 +1615,60 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .voice-sheet[data-state="thinking"] .vc-mic { transform: scale(0.82); opacity: 0.4; }
 .vc-hint { min-height: 18px; font-size: 13px; color: var(--label-2); text-align: center; }
 /* 出结果后：大麦克风缩成小按钮，停在输入框右端（位移和缩放的过渡由 voiceGo 用 FLIP 做），腾出地方给结果 */
-.voice-sheet[data-state="result"] .vc-mic-wrap { position: absolute; top: 6px; right: 6px; padding: 0; gap: 0; }
-.voice-sheet[data-state="result"] .vc-mic { width: 38px; height: 38px; }
-.voice-sheet[data-state="result"] .vc-mic::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35); }
-.voice-sheet[data-state="result"] .vc-mic .icon { font-size: 19px; stroke-width: 2.2; }
-.voice-sheet[data-state="result"] .vc-hint,
+/* answer 是小猪只回了话、没有要改的东西：布局和 result 一样，但还能接着打字问（发送按钮在小麦克风左边） */
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic-wrap { position: absolute; top: 6px; right: 6px; padding: 0; gap: 0; }
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic { width: 38px; height: 38px; }
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic .icon { font-size: 19px; stroke-width: 2.2; }
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-hint,
 .voice-sheet[data-state="result"] .vc-send { display: none; }
-.voice-sheet[data-state="result"] .vc-compose { padding-right: 50px; margin-bottom: 14px; }
+.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-compose { padding-right: 50px; margin-bottom: 14px; }
+
+/* 常用的几句：一排小胶囊，放不下就横着滑。在听、在想、等确认的时候收起来 */
+.vc-quick {
+  display: flex;
+  gap: 8px;
+  margin: 0 -16px 14px;
+  padding: 0 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.vc-quick::-webkit-scrollbar { display: none; }
+.vc-quick::before, .vc-quick::after { content: ''; margin: auto; } /* 放得下时居中，放不下时从左边开始滑 */
+.vc-chip {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--fill);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: transform 0.2s var(--ease), opacity 0.2s;
+}
+.vc-chip:active { transform: scale(0.95); opacity: 0.7; }
+.voice-sheet:is([data-state="listening"], [data-state="thinking"], [data-state="result"]) .vc-quick { display: none; }
+
+/* 小猪多说的那几句（分析、清单、统计） */
+.vc-asked { margin: 0 4px 8px; font-size: 13px; color: var(--label-2); word-break: break-word; }
+.vc-detail {
+  padding: 13px 16px;
+  margin-bottom: 14px;
+  border-radius: var(--r-group);
+  background: var(--card);
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  animation: vc-item-in 0.44s var(--ease) both;
+}
+/* 要改的东西：删掉的那一行划掉，改的那一行写「原来 → 现在」 */
+.lead.del { background: linear-gradient(135deg, #ff6b61, #ff3b30); }
+.lead.edit { background: linear-gradient(135deg, #ffb340, #ff9500); }
+.vc-items .name small { display: block; margin-top: 1px; font-size: 12px; color: var(--label-2); }
+.vc-items li.del .name > span { text-decoration: line-through; color: var(--label-2); }
+.vc-items .kcal.plain::after { content: none; }
+.vc-items .kcal del { margin-right: 5px; font-weight: 500; color: var(--label-3); }
 
 /* 结果：每一行依次浮上来，--k 是行号 */
 .vc-result .ai-result { animation: none; }
@@ -1635,7 +1701,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
 }
 @media (prefers-color-scheme: dark) {
-  .vc-bubble { background: #2c2c2e; }
+  .vc-bubble, .vc-detail { background: #2c2c2e; }
 }
 @media (max-width: 359px) {
   .vc-stage { gap: 12px; }

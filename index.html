@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261218d" />
+  <link rel="stylesheet" href="style.css?v=20261222a" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -402,7 +402,7 @@
     <button class="tab" data-tab="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span></button>
   </nav>
   <!-- 语音记录：标签栏右边的圆按钮，图标是菠萝小猪。点开 #voiceSheet。 -->
-  <button class="voice-fab" id="voiceOpenBtn" type="button" aria-label="语音记录"><img src="pig.png?v=20260707a" alt="" decoding="async" /></button>
+  <button class="voice-fab" id="voiceOpenBtn" type="button" aria-label="菠萝小猪"><img src="pig.png?v=20260707a" alt="" decoding="async" /></button>
 
   <div id="lastEntryToast" class="toast hidden" role="status" aria-live="polite"></div>
 
@@ -478,12 +478,13 @@
     </div>
   </div>
 
-  <!-- 语音记录：菠萝小猪问一句，说完自动识别。说了热量的直接记，没说的走 AI 估算。 -->
+  <!-- 菠萝小猪：说一句或打一句，小猪（pig-agent 边缘函数，Haiku）决定怎么办：
+       记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。要改数据的先列出来，点了确定才执行。 -->
   <div id="voiceSheet" class="overlay sheet-overlay hidden">
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-head">
-        <h2 id="voiceTitle">语音记录</h2>
+        <h2 id="voiceTitle">菠萝小猪</h2>
         <button class="close-btn" id="voiceCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-xmark"/></svg></button>
       </div>
       <div class="vc-stage">
@@ -495,7 +496,7 @@
       </div>
       <div class="vc-input">
       <div class="compose vc-compose">
-        <input type="text" id="vc_text" placeholder="说的话会显示在这里，也可以打字" enterkeyhint="go" autocomplete="off" />
+        <textarea id="vc_text" rows="1" placeholder="说一句，或者直接打字" enterkeyhint="send" autocomplete="off"></textarea>
         <button type="button" class="icon-btn vc-send" id="vcSendBtn" aria-label="确定" title="确定"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
       </div>
       <div class="vc-mic-wrap">
@@ -509,8 +510,16 @@
         <p class="vc-hint" id="vc_hint">点一下麦克风开始说</p>
       </div>
       </div>
+      <!-- 常用的几句，点一下就替你问 -->
+      <div class="vc-quick" id="vc_quick">
+        <button type="button" class="vc-chip" data-q="分析一下我今天吃得怎么样">今天吃得怎么样</button>
+        <button type="button" class="vc-chip" data-q="最近一周吃得怎么样，什么吃多了什么吃少了">最近一周</button>
+        <button type="button" class="vc-chip" data-q="冰箱里有什么">冰箱里有什么</button>
+      </div>
       <p class="ai-error hidden" id="vc_error"></p>
       <div class="vc-result hidden" id="vc_result_wrap">
+        <p class="vc-asked hidden" id="vc_asked"></p>
+        <div class="vc-detail hidden" id="vc_detail"></div>
         <div class="ai-result" id="vc_result">
           <ul class="ai-items vc-items" id="vc_items"></ul>
           <div class="ai-total hidden" id="vc_total">
@@ -567,7 +576,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261218e"></script>
+  <script src="app.js?v=20261222a"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>
