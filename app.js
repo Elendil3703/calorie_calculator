@@ -2078,20 +2078,13 @@
     renderFridge();
   }
   // ---------- AI 估算面板 ----------
-  // 首页「AI 估算」和冰箱弹层里的「AI 估算」是同一套界面和逻辑，各自一份状态。
-  // 元素按 id 取：首页沿用原来的 id，冰箱那份用 fa_ / fa 前缀。
+  // 只剩冰箱弹层里的「AI 估算」在用（首页那份并进了菠萝小猪）。元素按 id 取，都是 fa_ / fa 前缀。
   // onChange(panel) 在「有没有可添加的估算结果」变化时调用（冰箱用它控制右上角「添加」）。
   function makeAiPanel(ids, onChange) {
     const el = {};
     for (const k in ids) el[k] = ids[k] ? $('#' + ids[k]) : null;
     return { el, estimate: null, images: [], onChange: onChange || null };
   }
-  const homeAi = makeAiPanel({
-    description: 'ai_description', pick: 'aiPickImageBtn', paste: 'aiPasteImageBtn', file: 'ai_image_file',
-    thumbs: 'ai_thumbs', estimateBtn: 'estimateBtn', error: 'ai_error', result: 'ai_result', items: 'ai_items',
-    total: 'ai_total', kcal: 'ai_kcal', reasoning: 'ai_reasoning', model: 'ai_model',
-    reasoningText: 'ai_reasoning_text', addBtn: 'addAiBtn',
-  });
   const fridgeAi = makeAiPanel({
     description: 'fa_description', pick: 'faPickImageBtn', paste: 'faPasteImageBtn', file: 'fa_image_file',
     thumbs: 'fa_thumbs', estimateBtn: 'faEstimateBtn', error: 'fa_error', result: 'fa_result', items: 'fa_items',
@@ -2202,13 +2195,11 @@
       showAiError(p, '读取剪贴板失败：' + (e.message || e) + '（可改用 Ctrl/⌘+V）');
     }
   }
-  // Ctrl/⌘+V 粘贴图片：冰箱弹层开着且在 AI 模式就给冰箱那份，否则首页在 AI 模式时给首页。
+  // Ctrl/⌘+V 粘贴图片：小猪弹层开着就给小猪；冰箱弹层开着且在 AI 模式就给冰箱那份。
   function handleAiPaste(e) {
-    const sheetOpen = !$('#fridgeSheet').classList.contains('hidden');
-    let p = null;
-    if (sheetOpen) { if (fridgeMode === 'ai' && !editingFridgeId) p = fridgeAi; }
-    else if (inputMode === 'ai') p = homeAi;
-    if (!p) return;
+    const toPig = !$('#voiceSheet').classList.contains('hidden');
+    const p = !toPig && !$('#fridgeSheet').classList.contains('hidden') && fridgeMode === 'ai' && !editingFridgeId ? fridgeAi : null;
+    if (!toPig && !p) return;
     const clip = e.clipboardData;
     if (!clip || !clip.items) return;
     const files = [];
@@ -2218,7 +2209,9 @@
         if (f) files.push(f);
       }
     }
-    if (files.length) { e.preventDefault(); addAiImageFiles(p, files); }
+    if (!files.length) return;
+    e.preventDefault();
+    if (toPig) addVoiceImageFiles(files); else addAiImageFiles(p, files);
   }
   function renderAiItems(p, items) {
     const ul = p.el.items;
@@ -2249,15 +2242,12 @@
     el.classList.remove('hidden');
     aiChanged(p);
   }
-  // 调边缘函数估算热量，AI 估算面板和语音记录共用。
+  // 调边缘函数估算热量，冰箱弹层的 AI 估算在用。
   // 成功返回 { items: [{name, calories}], model, reasoning }；失败抛 Error，message 就是给用户看的那句。
-  // today：今天已经记下的东西（todayEntriesBrief()），只有语音记录会带，
-  // 这样说「再来一瓶」时 AI 能直接沿用之前那一条的热量。不带时请求和以前一样。
-  async function requestAiEstimate(description, images, today) {
+  async function requestAiEstimate(description, images) {
     let res;
     try {
       const body = { description, images: images || [] };
-      if (today && today.length) body.today = today;
       res = await sb.functions.invoke('estimate-calories', { body });
     } catch (e) {
       throw new Error('网络异常：' + (e.message || e));
@@ -2318,29 +2308,6 @@
       btn.textContent = old;
     }
   }
-  async function handleAddAi() {
-    const p = homeAi;
-    if (!p.estimate || !p.estimate.items || p.estimate.items.length === 0) return;
-    const btn = p.el.addBtn;
-    btn.disabled = true;
-    const old = btn.textContent;
-    btn.textContent = '添加中…';
-    const payloads = p.estimate.items.map(it => ({
-      name: it.name,
-      calories: it.calories,
-      mode: 'ai',
-      detail: 'AI 估算',
-    }));
-    const entries = await addEntries(payloads);
-    btn.disabled = false;
-    btn.textContent = old;
-    if (entries && entries.length > 0) {
-      clearAiPanel(p);
-      p.el.description.focus();
-      renderToday();
-      showLastEntriesToast(entries);
-    }
-  }
   // 冰箱弹层的 AI 模式：估算出的每一项按「每份」存进冰箱，热量就是估算值。
   // 计量、余量、过期日之后可以在编辑里改。
   async function handleAddFridgeAi() {
@@ -2383,6 +2350,7 @@
   // ---------- 语音记录 ----------
   // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，浏览器自带的语音识别（Web Speech API）把话转成字。
   // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Haiku），连同今天的记录、冰箱和最近几天的数据。
+  // 也可以附图片（饭的照片、营养成分表、订单截图），小猪看图估热量；只发图不说话也行。
   // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
   // 有操作的先列出来，点了确定才真的写库。前端不按字面去猜这句话是什么意思，全听小猪的。
   // 浏览器不支持语音识别时，输入框照样能打字，或者用键盘上的听写。
@@ -2392,7 +2360,8 @@
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
   // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [] };
+  // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2487,6 +2456,7 @@
     vcSheet().dataset.state = state;
     const mic = $('#vcMicBtn');
     mic.disabled = state === 'thinking';
+    $('#vcPhotoBtn').disabled = state === 'thinking';
     mic.setAttribute('aria-label', state === 'listening' ? '说完了' : '开始说话');
   }
   // 换文字时重放一次淡入，不然字是硬切的。
@@ -2540,8 +2510,114 @@
       }
     }
   }
+  // has-text：有东西可发（有字，或者附了图），发送按钮才出现。
   function syncVoiceCompose() {
-    $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '');
+    $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '' || voice.images.length > 0);
+  }
+  // ---- 小猪的图片 ----
+  // 手机拍的照片动辄几 MB，发之前缩到长边 1568 以内的 JPEG：传得快，模型看得也一样清楚。
+  // 浏览器解不开这张图（或者没有 canvas）就原样发。
+  const VOICE_IMAGE_MAX_EDGE = 1568;
+  async function shrinkImageFile(file) {
+    try {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('decode'));
+          im.src = url;
+        });
+        const w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h) throw new Error('empty');
+        const k = Math.min(1, VOICE_IMAGE_MAX_EDGE / Math.max(w, h));
+        // 本来就小的 JPEG / PNG / WebP 不用重新压。
+        if (k === 1 && file.size < 600 * 1024 && /^image\/(jpeg|png|webp|gif)$/.test(file.type)) return await fileToDataUrl(file);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * k));
+        c.height = Math.max(1, Math.round(h * k));
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff'; // 透明底的 PNG 转 JPEG 时垫成白的
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        const out = c.toDataURL('image/jpeg', 0.85);
+        if (out.startsWith('data:image/jpeg')) return out;
+        throw new Error('encode');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (_) {
+      return fileToDataUrl(file);
+    }
+  }
+  function renderVoiceThumbs() {
+    const wrap = $('#vc_thumbs');
+    wrap.innerHTML = '';
+    voice.images.forEach((img, idx) => {
+      const thumb = document.createElement('div');
+      thumb.className = 'ai-thumb';
+      const im = document.createElement('img');
+      im.src = img.dataUrl;
+      im.alt = '要发给小猪的图片';
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'ai-thumb-remove';
+      rm.textContent = '×';
+      rm.setAttribute('aria-label', '移除图片');
+      rm.addEventListener('click', () => {
+        if (voice.state === 'thinking') return;
+        voice.images.splice(idx, 1);
+        voiceImagesChanged();
+      });
+      thumb.appendChild(im);
+      thumb.appendChild(rm);
+      wrap.appendChild(thumb);
+    });
+  }
+  // 图片加了 / 删了：正在听就停下，旧的结果作废（它是按之前的图算的），回到待发送的样子。
+  function voiceImagesChanged() {
+    voice.seq++;
+    stopVoiceRec();
+    voiceGo('idle', () => {
+      clearVoiceResult();
+      renderVoiceThumbs();
+      syncVoiceCompose();
+    });
+    showVoiceAsk();
+    setVoiceHint(voice.images.length ? '图加好了，点发送，或者再说一句' : voiceIdleHint());
+  }
+  async function addVoiceImageFiles(files) {
+    if (voice.state === 'thinking') return;
+    const imgs = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/'));
+    if (imgs.length === 0) return;
+    const openSeq = voice.openSeq;
+    let hitLimit = false, failed = '';
+    const added = [];
+    for (const f of imgs) {
+      if (voice.images.length + added.length >= MAX_AI_IMAGES) { hitLimit = true; break; }
+      try {
+        added.push({ dataUrl: await shrinkImageFile(f) });
+      } catch (e) {
+        failed = '图片读取失败：' + (e.message || e);
+      }
+    }
+    // 读图要一会儿：这期间弹层关了、或者已经发出去在等小猪了，就不要了。
+    if (openSeq !== voice.openSeq || voice.state === 'thinking') return;
+    voice.images.push(...added);
+    voiceImagesChanged();
+    if (failed) showVoiceError(failed);
+    else if (hitLimit) toast(`最多添加 ${MAX_AI_IMAGES} 张图片`);
+  }
+  // 点图片按钮：系统的选图界面一出来识别就听不到了，先把它停掉。
+  function handleVoicePhotoBtn() {
+    if (voice.state === 'thinking') return;
+    if (voice.state === 'listening') {
+      voice.seq++;
+      stopVoiceRec();
+      voiceGo('idle');
+      setVoiceHint(voiceIdleHint());
+    }
+    $('#vc_image_file').click();
   }
   // 输入框跟着内容长高，最多 5 行（CSS 的 max-height），再多就在框里滚。
   // toEnd：字是识别 / 代码填进去的，滚到最后一行，让刚说的那几个字一直看得见。
@@ -2585,6 +2661,8 @@
     voice.seq++;
     stopVoiceRec();
     clearVoiceResult();
+    voice.images = [];
+    renderVoiceThumbs();
     setVoiceText('');
     $('.vc-pig').classList.remove('hop');
     $('#vc_bubble').classList.remove('swap');
@@ -2687,6 +2765,13 @@
         showVoiceError(VOICE_REC_ERRORS[err] || ('语音识别出错：' + err));
         return;
       }
+      // 附了图、没说话：不算没听清，图可以直接发。
+      if (voice.images.length) {
+        voiceGo('idle');
+        showVoiceAsk();
+        setVoiceHint('图加好了，点发送，或者再说一句');
+        return;
+      }
       voiceGo('idle');
       setVoiceBubble('没听清，再说一次？');
       setVoiceHint(voiceIdleHint());
@@ -2728,7 +2813,7 @@
   // ---- 小猪（pig-agent）----
   // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
   // refs 记下编号对应的真实 id，回来后按它找，对不上的操作直接丢掉。
-  function pigRequestBody(text) {
+  function pigRequestBody(text, images) {
     const d = new Date();
     const refs = { entries: {}, fridge: {} };
     const entries = todayEntries.slice(0, 40).reverse().map((e, i) => {
@@ -2762,6 +2847,7 @@
       refs,
       body: {
         text,
+        images: images || [],
         now: `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`,
         date: currentDate || todayStr(),
         weekday: '周' + '日一二三四五六'[d.getDay()],
@@ -2976,16 +3062,20 @@
     const seq = ++voice.seq;
     stopVoiceRec();
     text = String(text || '').trim().slice(0, 300);
+    const images = voice.images.map(i => i.dataUrl);
     if (!text.replace(/[。.！!？?，,\s]/g, '')) {
-      voiceGo('idle', clearVoiceResult);
-      setVoiceBubble('没听清，再说一次？');
-      setVoiceHint(voiceIdleHint());
-      return;
+      text = '';
+      if (!images.length) {
+        voiceGo('idle', clearVoiceResult);
+        setVoiceBubble('没听清，再说一次？');
+        setVoiceHint(voiceIdleHint());
+        return;
+      }
     }
     voiceGo('thinking', clearVoiceResult);
-    setVoiceBubble('我想一下');
-    setVoiceHint('小猪在想…');
-    const { refs, body } = pigRequestBody(text);
+    setVoiceBubble(images.length ? '我看一下' : '我想一下');
+    setVoiceHint(images.length ? '小猪在看图…' : '小猪在想…');
+    const { refs, body } = pigRequestBody(text, images);
     let r;
     try {
       r = await requestPigAgent(body);
@@ -2995,8 +3085,13 @@
       showVoiceError(e.message || String(e));
       return;
     }
+    // 图已经给小猪看过了，用掉就清；接着说「把它改成 200」不用再带图。
+    voice.images = [];
+    renderVoiceThumbs();
+    syncVoiceCompose();
     const items = resolvePigActions(r.actions, refs);
-    voice.dialog.push({ role: 'user', text });
+    const asked = images.length ? `${text ? text + ' ' : ''}（发了 ${images.length} 张图）` : text;
+    voice.dialog.push({ role: 'user', text: asked });
     voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? '（打算：' + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
     if (items.length) { showVoicePlan(items, r.say); return; }
     // 小猪想动的那几条一条都对不上（编号是错的，或者改了等于没改）：别把它那句「要不要这么办」原样放出来。
@@ -3007,7 +3102,7 @@
       setVoiceText('');
       $('#vc_result').classList.add('hidden');
       $('.vc-foot').classList.add('hidden');
-      $('#vc_asked').textContent = '你说：' + text;
+      $('#vc_asked').textContent = '你说：' + asked;
       $('#vc_asked').classList.remove('hidden');
       $('#vc_detail').textContent = r.detail;
       $('#vc_detail').classList.toggle('hidden', !r.detail);
@@ -3299,7 +3394,6 @@
         $('#mode-fridge').classList.toggle('hidden', inputMode !== 'fridge');
         $('#mode-direct').classList.toggle('hidden', inputMode !== 'direct');
         $('#mode-quantity').classList.toggle('hidden', inputMode !== 'quantity');
-        $('#mode-ai').classList.toggle('hidden', inputMode !== 'ai');
       });
     });
     $$('.range-btn').forEach(b => {
@@ -3344,7 +3438,7 @@
       if (e.target === $('#fridgeSheet')) closeFridgeSheet();
     });
     $('#f_basis').addEventListener('change', updateVolumeFieldVisibility);
-    for (const p of [homeAi, fridgeAi]) {
+    for (const p of [fridgeAi]) {
       p.el.estimateBtn.addEventListener('click', () => handleEstimateAi(p));
       p.el.description.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); handleEstimateAi(p); }
@@ -3360,7 +3454,6 @@
       });
       p.el.paste.addEventListener('click', () => handleAiPasteImageBtn(p));
     }
-    $('#addAiBtn').addEventListener('click', handleAddAi);
     // 语音记录
     $('#voiceOpenBtn').addEventListener('click', openVoice);
     $('#voiceCloseBtn').addEventListener('click', closeVoice);
@@ -3371,7 +3464,7 @@
     $('#vcAddBtn').addEventListener('click', handleAddVoice);
     const submitVoiceText = () => {
       const text = $('#vc_text').value.trim();
-      if (!text || voice.state === 'thinking') return;
+      if ((!text && !voice.images.length) || voice.state === 'thinking') return;
       $('#vc_text').blur();
       processVoiceText(text);
     };
@@ -3386,6 +3479,11 @@
       });
     });
     $('#vcSendBtn').addEventListener('click', submitVoiceText);
+    $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
+    $('#vc_image_file').addEventListener('change', (e) => {
+      addVoiceImageFiles(e.target.files);
+      e.target.value = '';
+    });
     $('#vc_text').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
@@ -3409,7 +3507,7 @@
     $$('#fridgeModeSeg .seg').forEach(b => {
       b.addEventListener('click', () => setFridgeMode(b.dataset.fmode));
     });
-    // 在 AI 模式下，Ctrl/⌘+V 直接把剪贴板里的图片塞进来
+    // 小猪弹层或冰箱的 AI 模式开着时，Ctrl/⌘+V 直接把剪贴板里的图片塞进来
     document.addEventListener('paste', handleAiPaste);
     const bdEx = $('#bdExerciseInput');
     bdEx.addEventListener('input', () => {

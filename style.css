@@ -1538,7 +1538,10 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 @keyframes vc-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.3; } 30% { transform: translateY(-4px); opacity: 1; } }
 
 .vc-input { position: relative; }
-.vc-compose { margin-bottom: 0; align-items: flex-end; } /* 输入框变高时，发送按钮留在最后一行旁边 */
+.vc-compose { margin-bottom: 0; padding-left: 6px; align-items: flex-end; } /* 输入框变高时，图片和发送按钮留在最后一行旁边 */
+.vc-photo { margin: 0 4px 5px 0; }
+.vc-photo:disabled { opacity: 0.4; }
+.vc-thumbs { justify-content: center; }
 .vc-send {
   width: 34px; height: 34px;
   margin: 0 2px 8px 0;

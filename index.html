@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261222a" />
+  <link rel="stylesheet" href="style.css?v=20261222b" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -187,9 +187,8 @@
 
       <div class="card add-card">
         <h2 class="card-title">添加食物</h2>
-        <div class="segmented" style="--n:4">
+        <div class="segmented" style="--n:3">
           <button class="mode-btn seg active" data-mode="fridge">冰箱</button>
-          <button class="mode-btn seg" data-mode="ai">AI 估算</button>
           <button class="mode-btn seg" data-mode="direct">热量</button>
           <button class="mode-btn seg" data-mode="quantity">按重量</button>
         </div>
@@ -264,30 +263,6 @@
             <div class="preview num" id="q_preview">≈ 0 大卡</div>
             <button class="primary-btn" id="addQuantityBtn">添加</button>
           </div>
-        </div>
-
-        <div class="mode-panel hidden" id="mode-ai">
-          <div class="compose">
-            <input type="text" id="ai_description" placeholder="两个鸡腿，50g 巴沙鱼…" enterkeyhint="go" autocomplete="off" />
-            <button type="button" class="icon-btn" id="aiPickImageBtn" aria-label="从相册选择图片" title="从相册选择"><svg class="icon"><use href="#i-photo"/></svg></button>
-            <button type="button" class="icon-btn" id="aiPasteImageBtn" aria-label="粘贴剪贴板图片" title="从剪贴板粘贴"><svg class="icon"><use href="#i-clipboard"/></svg></button>
-          </div>
-          <input type="file" id="ai_image_file" accept="image/*" multiple hidden />
-          <div class="ai-thumbs" id="ai_thumbs"></div>
-          <button class="tinted-btn full sparkle" id="estimateBtn">估算</button>
-          <p class="ai-error hidden" id="ai_error"></p>
-          <div class="ai-result hidden" id="ai_result">
-            <ul class="ai-items" id="ai_items"></ul>
-            <div class="ai-total hidden" id="ai_total">
-              <span>合计</span>
-              <span class="num"><span id="ai_kcal">--</span> 大卡</span>
-            </div>
-            <details class="ai-reasoning hidden" id="ai_reasoning">
-              <summary>估算依据<span class="model-tag" id="ai_model">--</span></summary>
-              <div class="ai-reasoning-body" id="ai_reasoning_text"></div>
-            </details>
-          </div>
-          <button class="primary-btn full hidden" id="addAiBtn">添加</button>
         </div>
       </div>
 
@@ -478,7 +453,7 @@
     </div>
   </div>
 
-  <!-- 菠萝小猪：说一句或打一句，小猪（pig-agent 边缘函数，Haiku）决定怎么办：
+  <!-- 菠萝小猪：说一句、打一句或者发张图，小猪（pig-agent 边缘函数，Haiku）决定怎么办：
        记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。要改数据的先列出来，点了确定才执行。 -->
   <div id="voiceSheet" class="overlay sheet-overlay hidden">
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
@@ -494,9 +469,13 @@
           <span class="vc-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
       </div>
+      <!-- 要发给小猪的图片（饭的照片、营养成分表、订单截图），最多 4 张 -->
+      <div class="ai-thumbs vc-thumbs" id="vc_thumbs"></div>
+      <input type="file" id="vc_image_file" accept="image/*" multiple hidden />
       <div class="vc-input">
       <div class="compose vc-compose">
-        <textarea id="vc_text" rows="1" placeholder="说一句，或者直接打字" enterkeyhint="send" autocomplete="off"></textarea>
+        <button type="button" class="icon-btn vc-photo" id="vcPhotoBtn" aria-label="添加图片" title="添加图片"><svg class="icon"><use href="#i-photo"/></svg></button>
+        <textarea id="vc_text" rows="1" placeholder="说话、打字或发图" enterkeyhint="send" autocomplete="off"></textarea>
         <button type="button" class="icon-btn vc-send" id="vcSendBtn" aria-label="确定" title="确定"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
       </div>
       <div class="vc-mic-wrap">
@@ -576,7 +555,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261222a"></script>
+  <script src="app.js?v=20261222b"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>
