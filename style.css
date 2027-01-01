@@ -1447,12 +1447,12 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 }
 .voice-fab:active { transform: scale(0.9); }
 
-/* 聊天界面：标题、对话、输入区从上到下排，只有对话那一块滚动 */
+/* 聊天界面：标题、对话、输入区从上到下排，只有对话那一块滚动。
+   高度跟着对话走：话少时贴着内容，话多了往上长，到顶了才在里面滚。 */
 .voice-sheet {
   display: flex;
   flex-direction: column;
-  height: calc(100% - 40px - var(--safe-t));
-  max-height: 780px;
+  max-height: min(780px, calc(100% - 40px - var(--safe-t)));
   padding-bottom: 14px;
   overflow: hidden;
 }
@@ -1461,7 +1461,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
 .voice-sheet .vc-log {
   position: relative; /* scrollChat 用 offsetTop */
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
