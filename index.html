@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261222b" />
+  <link rel="stylesheet" href="style.css?v=20270101a" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -453,7 +453,7 @@
     </div>
   </div>
 
-  <!-- 菠萝小猪：说一句、打一句或者发张图，小猪（pig-agent 边缘函数，Haiku）决定怎么办：
+  <!-- 菠萝小猪：说一句、打一句或者发张图，小猪（pig-agent 边缘函数，Opus 5.6）决定怎么办：
        记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。要改数据的先列出来，点了确定才执行。 -->
   <div id="voiceSheet" class="overlay sheet-overlay hidden">
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
@@ -472,23 +472,21 @@
       <!-- 要发给小猪的图片（饭的照片、营养成分表、订单截图），最多 4 张 -->
       <div class="ai-thumbs vc-thumbs" id="vc_thumbs"></div>
       <input type="file" id="vc_image_file" accept="image/*" multiple hidden />
-      <div class="vc-input">
-      <div class="compose vc-compose">
-        <button type="button" class="icon-btn vc-photo" id="vcPhotoBtn" aria-label="添加图片" title="添加图片"><svg class="icon"><use href="#i-photo"/></svg></button>
-        <textarea id="vc_text" rows="1" placeholder="说话、打字或发图" enterkeyhint="send" autocomplete="off"></textarea>
-        <button type="button" class="icon-btn vc-send" id="vcSendBtn" aria-label="确定" title="确定"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
-      </div>
-      <div class="vc-mic-wrap">
-        <button type="button" class="vc-mic" id="vcMicBtn" aria-label="开始说话">
-          <span class="vc-ring" aria-hidden="true"></span><span class="vc-ring" aria-hidden="true"></span>
-          <span class="vc-mic-face" aria-hidden="true">
+      <!-- 输入框占满整行，下面一排是图片和语音，最底下是大的发送按钮（录音时变成「说完了」） -->
+      <div class="vc-compose">
+        <textarea id="vc_text" rows="3" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
+        <div class="vc-tools">
+          <button type="button" class="vc-tool" id="vcPhotoBtn"><svg class="icon"><use href="#i-photo"/></svg>图片</button>
+          <!-- 语音配好了（transcribe 边缘函数能用）才显示，见 app.js 的 checkVoiceReady -->
+          <button type="button" class="vc-tool vc-mic hidden" id="vcMicBtn">
             <svg class="icon"><use href="#i-mic"/></svg>
-            <span class="vc-bars"><i></i><i></i><i></i><i></i><i></i></span>
-          </span>
-        </button>
-        <p class="vc-hint" id="vc_hint">点一下麦克风开始说</p>
+            <span class="vc-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="vc_mic_label">语音</span>
+          </button>
+          <p class="vc-hint" id="vc_hint"></p>
+        </div>
       </div>
-      </div>
+      <button type="button" class="primary-btn full vc-send" id="vcSendBtn" disabled>发送</button>
       <!-- 常用的几句，点一下就替你问 -->
       <div class="vc-quick" id="vc_quick">
         <button type="button" class="vc-chip" data-q="分析一下我今天吃得怎么样">今天吃得怎么样</button>
@@ -555,7 +553,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20261222d"></script>
+  <script src="app.js?v=20270101a"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>
