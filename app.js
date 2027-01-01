@@ -553,8 +553,18 @@
   // 快照先画出来、会话还没确认的那不到一秒里（或会话已失效时），写操作要先等一等。
   // 闸门覆盖整个恢复过程（afterAuth 的 loadAll 还在跑时也算），否则这时写入的记录
   // 会被随后到达的 loadAll 结果从界面上盖掉，用户以为没加上又加一遍。
+  function sessionReady() {
+    return !!session && !(afterAuthInFlight && afterAuthInFlight.uid === session.user.id);
+  }
+  // 小猪按钮跟着同一道闸门走：还不能用时显示转圈、点不了。session / afterAuthInFlight 变了就调。
+  function syncVoiceFab() {
+    const btn = $('#voiceOpenBtn');
+    const ready = sessionReady();
+    btn.disabled = !ready;
+    btn.setAttribute('aria-label', ready ? '菠萝小猪' : '菠萝小猪，正在加载');
+  }
   function requireSession() {
-    if (session && !(afterAuthInFlight && afterAuthInFlight.uid === session.user.id)) return true;
+    if (sessionReady()) return true;
     alert('正在恢复会话，请稍候一两秒再试');
     return false;
   }
@@ -617,6 +627,7 @@
   function showLogin(msg) {
     hideInitOverlay();
     syncReset();
+    syncVoiceFab();
     // 没保存的修改和开着的编辑弹层属于上一个账号，别带到下一次登录。
     settingsDraft.deficit = settingsDraft.weight = false;
     paintSettingsDraft();
@@ -3831,6 +3842,7 @@
     const run = ++afterAuthRunSeq;
     setUserFromEmail(session.user.email);
     afterAuthInFlight = { uid, run };
+    syncVoiceFab();
     // 这一轮的结果还算数吗？中途登出过（代次变了，哪怕同一账号又登回来）、
     // 换了账号、或会话没了，都不算。
     const stale = () => !session || session.user.id !== uid || sessionEpoch !== epoch;
@@ -3864,6 +3876,7 @@
       alert('加载数据失败：' + (e.message || e));
     } finally {
       if (afterAuthInFlight && afterAuthInFlight.run === run) afterAuthInFlight = null;
+      syncVoiceFab();
     }
   }
 
