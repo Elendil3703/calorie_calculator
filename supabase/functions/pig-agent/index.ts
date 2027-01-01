@@ -2,7 +2,7 @@
 // 菠萝小猪：用户说一句话（或打字），也可以附图片，小猪看着今天的记录、冰箱和最近几天的数据，决定要做什么。
 // 它自己不碰数据库，只回「说什么 + 要做哪些操作」；操作由前端给用户确认后再执行。
 // 能做的事：今天的记录增 / 删 / 改，冰箱增 / 删 / 改，查询和分析（只说话，不带操作）。
-// 模型用 Haiku。回答用结构化输出（output_config.format），保证拿到的是合法 JSON。
+// 模型用 Opus 5.6，思考强度中。回答用结构化输出（output_config.format），保证拿到的是合法 JSON。
 //
 // Deploy:
 //   supabase functions deploy pig-agent
@@ -26,7 +26,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY')!;
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
-const MODEL = 'claude-haiku-5-5';
+const MODEL = 'claude-opus-5-6';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -306,14 +306,16 @@ serve(async (req) => {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_API_KEY,
         'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
       },
       body: JSON.stringify({
         model: MODEL,
         // 思考用掉的 token 也算在这里面，留足余量，免得 JSON 写到一半被截断。
-        max_tokens: 4000,
-        // Haiku 5.5 默认会思考。估热量和做分析时想一下更准，简单的话它自己会跳过；low 让等待时间短一点。
-        thinking: { type: 'adaptive' },
-        output_config: { effort: 'low', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+        max_tokens: 16000,
+        // Opus 5.6 一直会思考（关不掉），想多少由 effort 控制。
+        output_config: { effort: 'medium', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+        // 被安全分类器误拦时，API 自己换一个备用模型重答。
+        fallbacks: 'default',
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content }],
       }),
@@ -329,12 +331,15 @@ serve(async (req) => {
     }
 
     const claudeData = await claudeResponse.json();
-    // Haiku 5.5 被安全分类器拒绝时没有服务端备用模型，直接当失败。
+    // 备用模型也拒绝了。
     if (claudeData?.stop_reason === 'refusal') {
       return json({ error: '小猪没法回答这个', detail: `refusal: ${claudeData?.stop_details?.category ?? 'unknown'}` }, 502);
     }
     if (claudeData?.stop_reason === 'max_tokens') {
       return json({ error: '小猪说到一半断了，再试一次', detail: 'stop_reason: max_tokens' }, 502);
+    }
+    if (claudeData?.stop_reason === 'schema_enforcement_failed') {
+      return json({ error: '小猪没说清楚，再试一次', detail: 'stop_reason: schema_enforcement_failed' }, 502);
     }
     // 开头可能有 thinking 块，按类型取 text 块。
     type Block = { type?: string; text?: string };

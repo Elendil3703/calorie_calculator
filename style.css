@@ -775,25 +775,6 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   outline: none;
 }
 .compose input::placeholder { color: var(--label-3); }
-/* 多行的那种（小猪的输入框）：字多了自己长高，最多 5 行，再多就在框里滚动（高度由 app.js 的 fitVoiceText 设） */
-.compose textarea {
-  flex: 1;
-  min-width: 0;
-  height: 48px;
-  max-height: 136px;
-  border: 0;
-  margin: 0;
-  padding: 13px 0;
-  background: transparent;
-  font-size: 17px;
-  line-height: 22px;
-  outline: none;
-  resize: none;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.compose textarea::placeholder { color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
 .ai-thumbs { display: flex; flex-wrap: wrap; gap: 10px; }
 .ai-thumbs:not(:empty) { margin-bottom: 14px; }
 .ai-thumb { position: relative; width: 68px; height: 68px; }
@@ -1537,95 +1518,61 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes vc-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.3; } 30% { transform: translateY(-4px); opacity: 1; } }
 
-.vc-input { position: relative; }
-.vc-compose { margin-bottom: 0; padding-left: 6px; align-items: flex-end; } /* 输入框变高时，图片和发送按钮留在最后一行旁边 */
-.vc-photo { margin: 0 4px 5px 0; }
-.vc-photo:disabled { opacity: 0.4; }
-.vc-thumbs { justify-content: center; }
-.vc-send {
-  width: 34px; height: 34px;
-  margin: 0 2px 8px 0;
-  background: var(--green);
-  color: #fff;
-  font-size: 18px;
-  opacity: 0;
-  transform: scale(0.3);
-  pointer-events: none;
-  transition: transform 0.3s var(--spring), opacity 0.2s;
+/* 大输入框：字占满整行，下面一排小按钮；发送是弹层底下整行宽的大按钮 */
+.vc-compose { padding: 4px 8px 8px; margin-bottom: 12px; border-radius: 25px; background: var(--card); }
+.vc-compose textarea {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  max-height: 158px; /* 6 行，和 app.js 的 fitVoiceText 对应 */
+  border: 0;
+  margin: 0;
+  padding: 13px 8px;
+  background: transparent;
+  font-size: 17px;
+  line-height: 22px;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.vc-send .icon { stroke-width: 2.6; }
-.voice-sheet[data-state="idle"] .vc-compose.has-text .vc-send,
-.voice-sheet[data-state="answer"] .vc-compose.has-text .vc-send,
-.voice-sheet[data-state="error"] .vc-compose.has-text .vc-send { opacity: 1; transform: none; pointer-events: auto; }
-.voice-sheet .vc-compose.has-text .vc-send:active { transform: scale(0.9); }
-
-/* 麦克风：平时是图标，在听的时候图标换成跳动的音柱，外面两圈波纹往外散 */
-.vc-mic-wrap { display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 28px 0 16px; }
-.vc-mic {
-  position: relative;
-  width: 76px; height: 76px;
-  border-radius: 50%;
-  color: #fff;
-  isolation: isolate;
-  transition: transform 0.35s var(--spring), opacity 0.25s;
-}
-.vc-mic::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: 50%;
-  background: linear-gradient(160deg, #48d17a, #20a95a);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 20px color-mix(in srgb, var(--green) 34%, transparent);
-}
-.vc-mic:active { transform: scale(0.92); }
-.vc-mic:disabled { cursor: default; }
-.vc-mic-face { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; }
-.vc-mic .icon { font-size: 32px; transition: transform 0.3s var(--spring), opacity 0.2s; }
-.vc-bars {
-  position: absolute;
-  inset: 0;
-  display: flex;
+.vc-compose textarea::placeholder { color: var(--label-3); }
+.vc-tools { display: flex; align-items: center; gap: 8px; }
+.vc-tool {
+  flex: none;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  opacity: 0;
-  transform: scale(0.5);
-  transition: transform 0.3s var(--spring), opacity 0.2s;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--fill);
+  font-size: 15px;
+  font-weight: 500;
+  transition: transform 0.2s var(--ease), opacity 0.2s;
 }
-.vc-bars i { width: 4px; height: 28px; border-radius: 2px; background: currentColor; transform: scaleY(0.22); }
-.voice-sheet[data-state="listening"] .vc-mic .icon { opacity: 0; transform: scale(0.5); }
-.voice-sheet[data-state="listening"] .vc-bars { opacity: 1; transform: none; }
-.voice-sheet[data-state="listening"] .vc-bars i { animation: vc-bar 0.9s ease-in-out infinite; }
-.voice-sheet[data-state="listening"] .vc-bars i:nth-child(1) { animation-duration: 0.82s; animation-delay: -0.6s; }
-.voice-sheet[data-state="listening"] .vc-bars i:nth-child(2) { animation-duration: 0.96s; animation-delay: -0.2s; }
-.voice-sheet[data-state="listening"] .vc-bars i:nth-child(3) { animation-duration: 0.7s; animation-delay: -0.45s; }
-.voice-sheet[data-state="listening"] .vc-bars i:nth-child(4) { animation-duration: 1.04s; animation-delay: -0.75s; }
-.voice-sheet[data-state="listening"] .vc-bars i:nth-child(5) { animation-duration: 0.86s; animation-delay: -0.1s; }
+.vc-tool .icon { font-size: 19px; }
+.vc-tool:active { transform: scale(0.95); }
+.vc-tool:disabled { opacity: 0.4; }
+.vc-hint { flex: 1; min-width: 0; padding-right: 8px; font-size: 13px; color: var(--label-2); text-align: right; font-variant-numeric: tabular-nums; }
+.vc-thumbs { justify-content: center; }
+.vc-send { margin-bottom: 14px; }
+.vc-send:disabled { opacity: 0.4; }
+.voice-sheet[data-state="result"] .vc-send { display: none; } /* 这时底下的大按钮是「添加 / 确定」 */
+
+/* 录音时：麦克风图标换成跳动的音柱 */
+.vc-bars { display: none; align-items: center; gap: 3px; height: 19px; color: var(--red); }
+.vc-bars i { width: 3px; height: 17px; border-radius: 2px; background: currentColor; animation: vc-bar 0.9s ease-in-out infinite; }
+.vc-bars i:nth-child(2) { animation-duration: 0.7s; animation-delay: -0.45s; }
+.vc-bars i:nth-child(3) { animation-duration: 1.04s; animation-delay: -0.75s; }
+.voice-sheet[data-state="listening"] .vc-mic .icon { display: none; }
+.voice-sheet[data-state="listening"] .vc-bars { display: inline-flex; }
 @keyframes vc-bar { 0%, 100% { transform: scaleY(0.22); } 50% { transform: scaleY(1); } }
-.vc-ring {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 50%;
-  background: var(--green);
-  opacity: 0;
-  pointer-events: none;
-}
-.voice-sheet[data-state="listening"] .vc-ring { animation: vc-ring 1.8s cubic-bezier(0.2, 0.6, 0.3, 1) infinite; }
-.voice-sheet[data-state="listening"] .vc-ring + .vc-ring { animation-delay: 0.9s; }
-@keyframes vc-ring { from { transform: scale(1); opacity: 0.36; } to { transform: scale(1.5); opacity: 0; } }
-.voice-sheet[data-state="thinking"] .vc-mic { transform: scale(0.82); opacity: 0.4; }
-.vc-hint { min-height: 18px; font-size: 13px; color: var(--label-2); text-align: center; }
-/* 出结果后：大麦克风缩成小按钮，停在输入框右端（位移和缩放的过渡由 voiceGo 用 FLIP 做），腾出地方给结果 */
-/* answer 是小猪只回了话、没有要改的东西：布局和 result 一样，但还能接着打字问（发送按钮在小麦克风左边） */
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic-wrap { position: absolute; top: 6px; right: 6px; padding: 0; gap: 0; }
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic { width: 38px; height: 38px; }
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35); }
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-mic .icon { font-size: 19px; stroke-width: 2.2; }
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-hint,
-.voice-sheet[data-state="result"] .vc-send { display: none; }
-.voice-sheet:is([data-state="result"], [data-state="answer"]) .vc-compose { padding-right: 50px; margin-bottom: 14px; }
+
+/* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句，给输入框和发送按钮腾地方 */
+#voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
+#voiceSheet.kb-open .vc-quick { display: none; }
+#voiceSheet.kb-open .vc-send { margin-bottom: 0; }
 
 /* 常用的几句：一排小胶囊，放不下就横着滑。在听、在想、等确认的时候收起来 */
 .vc-quick {
@@ -1704,7 +1651,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
 }
 @media (prefers-color-scheme: dark) {
-  .vc-bubble, .vc-detail { background: #2c2c2e; }
+  .vc-bubble, .vc-detail, .vc-compose { background: #2c2c2e; }
 }
 @media (max-width: 359px) {
   .vc-stage { gap: 12px; }
@@ -1713,8 +1660,8 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 }
 /* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
 @media (prefers-reduced-motion: reduce) {
-  .voice-fab img, .vc-pig img, .vc-dots i, .vc-bars i, .vc-ring { animation: none !important; }
-  .voice-sheet[data-state="listening"] .vc-bars i { transform: scaleY(0.7); }
+  .voice-fab img, .vc-pig img, .vc-dots i, .vc-bars i { animation: none !important; }
+  .vc-bars i { transform: scaleY(0.7); }
 }
 
 /* ---------- 宽屏 ---------- */

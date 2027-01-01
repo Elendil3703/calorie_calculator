@@ -2348,20 +2348,25 @@
   }
 
   // ---------- 语音记录 ----------
-  // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，浏览器自带的语音识别（Web Speech API）把话转成字。
-  // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Haiku），连同今天的记录、冰箱和最近几天的数据。
+  // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，你打字，或者点「语音」录一段。
+  // 录音交给 transcribe 边缘函数（OpenAI gpt-transcribe）转成字。不用浏览器自带的语音识别：
+  // iOS 27 的 Safari 第二次起就听不到声音（WebKit 321436）。
+  // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Opus 5.6），连同今天的记录、冰箱和最近几天的数据。
   // 也可以附图片（饭的照片、营养成分表、订单截图），小猪看图估热量；只发图不说话也行。
   // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
   // 有操作的先列出来，点了确定才真的写库。前端不按字面去猜这句话是什么意思，全听小猪的。
-  // 浏览器不支持语音识别时，输入框照样能打字，或者用键盘上的听写。
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  // 浏览器不能录音、或者 transcribe 没部署 / 没配 key 时，不显示语音按钮，只打字（键盘上的听写照样能用）。
+  const canRecord = !!(window.MediaRecorder && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const VOICE_READY_KEY = 'calorie_calc_voice_ready'; // 上次问到的「语音能不能用」，下次打开不用等
+  const VOICE_MAX_SECONDS = 60;
+  // rec：正在录的那一段 { stream, recorder, chunks, t0 }。tick：录音计时器。
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
   // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
   // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, recError: '', closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, tick: 0, closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2454,10 +2459,10 @@
   function setVoiceState(state) {
     voice.state = state;
     vcSheet().dataset.state = state;
-    const mic = $('#vcMicBtn');
-    mic.disabled = state === 'thinking';
+    $('#vcMicBtn').disabled = state === 'thinking';
     $('#vcPhotoBtn').disabled = state === 'thinking';
-    mic.setAttribute('aria-label', state === 'listening' ? '说完了' : '开始说话');
+    $('#vc_mic_label').textContent = state === 'listening' ? '取消' : '语音';
+    syncVoiceCompose();
   }
   // 换文字时重放一次淡入，不然字是硬切的。
   function swapText(el, apply) {
@@ -2478,14 +2483,11 @@
     if (el.textContent === text) return;
     swapText(el, e => { e.textContent = text; });
   }
-  // 换状态。弹层会变高 / 变矮，麦克风在「大按钮居中」和「小按钮停在输入框右端」之间换位置，
-  // 这两样都用 FLIP 过渡（先量旧位置，改完再量新位置，从旧位置用 transform 滑到新位置），不然会跳一下。
+  // 换状态。弹层会变高 / 变矮，用 FLIP 过渡（先量旧位置，改完再量新位置，从旧位置用 transform 滑到新位置），不然会跳一下。
   // 上一次还没滑完又变了：从眼下看到的位置接着滑。入场动画还在跑就不插手。
   function voiceGo(state, mutate) {
     const sheet = vcSheet();
-    const mic = $('#vcMicBtn');
     const top0 = sheet.getBoundingClientRect().top;
-    const m0 = mic.getBoundingClientRect();
     if (mutate) mutate();
     setVoiceState(state);
     for (const a of voice.flips) a.cancel();
@@ -2498,21 +2500,14 @@
     if (Math.abs(dy) >= 1) {
       voice.flips.push(sheet.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], opts));
     }
-    // 麦克风跟着弹层一起被平移了 dy，自己只需要补上剩下的位移和缩放。
-    const m1 = mic.getBoundingClientRect();
-    if (m0.width > 0 && m1.width > 0) {
-      const dx = (m0.left + m0.width / 2) - (m1.left + m1.width / 2);
-      const my = (m0.top + m0.height / 2) - (m1.top + m1.height / 2) - dy;
-      const sc = m0.width / m1.width;
-      if (Math.abs(dx) >= 1 || Math.abs(my) >= 1 || Math.abs(sc - 1) > 0.02) {
-        voice.flips.push(mic.animate(
-          [{ transform: `translate(${dx}px, ${my}px) scale(${sc})` }, { transform: 'none' }], opts));
-      }
-    }
   }
-  // has-text：有东西可发（有字，或者附了图），发送按钮才出现。
+  // 底部的大按钮：平时是「发送」，没东西可发时是灰的；录音时变成「说完了」。
   function syncVoiceCompose() {
-    $('.vc-compose').classList.toggle('has-text', $('#vc_text').value.trim() !== '' || voice.images.length > 0);
+    const btn = $('#vcSendBtn');
+    const listening = voice.state === 'listening';
+    const hasContent = $('#vc_text').value.trim() !== '' || voice.images.length > 0;
+    btn.textContent = listening ? '说完了' : '发送';
+    btn.disabled = voice.state === 'thinking' || (!listening && !hasContent);
   }
   // ---- 小猪的图片 ----
   // 手机拍的照片动辄几 MB，发之前缩到长边 1568 以内的 JPEG：传得快，模型看得也一样清楚。
@@ -2584,7 +2579,7 @@
       syncVoiceCompose();
     });
     showVoiceAsk();
-    setVoiceHint(voice.images.length ? '图加好了，点发送，或者再说一句' : voiceIdleHint());
+    setVoiceHint(voice.images.length ? '图加好了，可以直接发送' : voiceIdleHint());
   }
   async function addVoiceImageFiles(files) {
     if (voice.state === 'thinking') return;
@@ -2608,7 +2603,7 @@
     if (failed) showVoiceError(failed);
     else if (hitLimit) toast(`最多添加 ${MAX_AI_IMAGES} 张图片`);
   }
-  // 点图片按钮：系统的选图界面一出来识别就听不到了，先把它停掉。
+  // 点图片按钮：系统的选图界面会打断录音，先把它停掉。
   function handleVoicePhotoBtn() {
     if (voice.state === 'thinking') return;
     if (voice.state === 'listening') {
@@ -2619,7 +2614,7 @@
     }
     $('#vc_image_file').click();
   }
-  // 输入框跟着内容长高，最多 5 行（CSS 的 max-height），再多就在框里滚。
+  // 输入框跟着内容长高，最多 6 行（CSS 的 max-height），再多就在框里滚。
   // toEnd：字是识别 / 代码填进去的，滚到最后一行，让刚说的那几个字一直看得见。
   function fitVoiceText(toEnd) {
     const el = $('#vc_text');
@@ -2628,8 +2623,8 @@
     const atEnd = toEnd || el.selectionEnd === el.value.length;
     el.style.height = 'auto';
     const h = el.scrollHeight;
-    // 空的时候用 CSS 的一行高（窄屏上占位文字会折行，不能按它量）；弹层还没显示时也量不出来。
-    el.style.height = el.value && h > 0 ? Math.min(h, 136) + 'px' : '';
+    // 空的时候用 CSS 的最小高度（窄屏上占位文字会折行，不能按它量）；弹层还没显示时也量不出来。
+    el.style.height = el.value && h > 0 ? Math.min(h, 158) + 'px' : '';
     el.scrollTop = atEnd ? el.scrollHeight : top;
   }
   function setVoiceText(text) {
@@ -2654,8 +2649,19 @@
     $('#vc_error').classList.add('hidden');
     $('#vc_error').textContent = '';
   }
+  const voiceReady = () => canRecord && localStorage.getItem(VOICE_READY_KEY) === '1';
   function voiceIdleHint() {
-    return SpeechRec ? '点一下麦克风开始说' : '这个浏览器不支持语音识别，可以打字，或者用键盘上的听写';
+    return voiceReady() ? '' : '也可以用键盘上的听写';
+  }
+  // 问一下 transcribe 能不能用，能用才露出语音按钮。网络不通就沿用上次的结果。
+  async function checkVoiceReady() {
+    if (!canRecord) return;
+    const { data, error } = await sb.functions.invoke('transcribe', { body: { ping: true } });
+    if (error && !error.context?.status) return;
+    const ready = !error && !!data && data.ready === true;
+    localStorage.setItem(VOICE_READY_KEY, ready ? '1' : '0');
+    $('#vcMicBtn').classList.toggle('hidden', !ready);
+    if (voice.state === 'idle' && !voice.images.length) setVoiceHint(voiceIdleHint());
   }
   function resetVoice() {
     voice.seq++;
@@ -2670,20 +2676,23 @@
     $('.vc-bubble').classList.toggle('waiting', !voice.ask);
     $('#vc_hint').classList.remove('swap');
     $('#vc_hint').textContent = voiceIdleHint();
-    $('#vcMicBtn').classList.toggle('hidden', !SpeechRec);
+    $('#vcMicBtn').classList.toggle('hidden', !voiceReady());
     setVoiceState('idle');
   }
+  // 放掉麦克风。录到的东西不要了。
   function stopVoiceRec() {
     const rec = voice.rec;
     voice.rec = null;
-    if (rec) { try { rec.abort(); } catch (_) {} }
+    clearInterval(voice.tick);
+    if (!rec) return;
+    if (rec.recorder && rec.recorder.state !== 'inactive') { try { rec.recorder.stop(); } catch (_) {} }
+    if (rec.stream) rec.stream.getTracks().forEach(t => t.stop());
   }
   function openVoice() {
     if (!requireSession()) return;
     const overlay = $('#voiceSheet');
     if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
     // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，气泡里先只有跳动的小点。
-    // 麦克风不等：照样马上开始听。
     const ctx = voiceGreetContext();
     const sig = voiceGreetSig(ctx);
     const cached = voiceGreet.sig === sig ? voiceGreet.text : '';
@@ -2693,8 +2702,7 @@
     resetVoice();
     openSheet('#voiceSheet');
     fitVoiceText(false);
-    // 必须在这次点击里同步启动，Safari 才给麦克风。
-    if (SpeechRec) startVoiceListening();
+    checkVoiceReady();
     if (cached) return;
     // 等 Claude 那句。接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
     let settled = false;
@@ -2724,80 +2732,104 @@
       closeSheet('#voiceSheet');
     }, 300);
   }
-  const VOICE_REC_ERRORS = {
-    'not-allowed': '麦克风没有权限。到浏览器设置里允许一下，或者直接打字。',
-    'service-not-allowed': '这里用不了语音识别，可以打字，或者用键盘上的听写。',
-    'audio-capture': '没找到麦克风。',
-    'network': '语音识别连不上网络，过一会儿再试，或者直接打字。',
-    'language-not-supported': '这个浏览器不支持中文语音识别，可以直接打字。',
+  const VOICE_MIC_ERRORS = {
+    NotAllowedError: '麦克风没有权限。到浏览器设置里允许一下，或者直接打字。',
+    NotFoundError: '没找到麦克风，可以直接打字。',
+    NotReadableError: '麦克风正被别的应用占着，关掉它再试，或者直接打字。',
   };
-  function startVoiceListening() {
-    if (!SpeechRec || voice.state === 'thinking') return;
+  async function startVoiceListening() {
+    if (voice.state === 'thinking') return;
     stopVoiceRec();
     const seq = ++voice.seq;
-    let rec;
+    const rec = { stream: null, recorder: null, chunks: [], t0: 0 };
+    voice.rec = rec;
+    // 有结果或出错时框里是上一句，重说就换掉；平时打了一半的字留着，说的接在后面。
+    const restart = voice.state === 'result' || voice.state === 'error';
+    $('#vc_text').blur();
+    voiceGo('listening', () => {
+      clearVoiceResult();
+      if (restart) setVoiceText('');
+    });
+    showVoiceAsk();
+    setVoiceHint('正在打开麦克风…');
     try {
-      rec = new SpeechRec();
-      rec.lang = 'zh-CN';
-      rec.interimResults = true;
-      rec.continuous = false; // 停顿一下就自动结束；continuous 在安卓 Chrome 上会把字重复拼出来
-      rec.maxAlternatives = 1;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 等授权的时候取消了、或者弹层关了：刚拿到的麦克风马上放掉。
+      if (voice.rec !== rec) { stream.getTracks().forEach(t => t.stop()); return; }
+      rec.stream = stream;
+      const type = ['audio/webm;codecs=opus', 'audio/mp4'].find(t => MediaRecorder.isTypeSupported(t));
+      rec.recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+      rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+      // 点了「说完了」、录满了、或者被来电之类打断，都从这里往下走。主动取消的 voice.rec 已经换掉了。
+      rec.recorder.onstop = () => { if (voice.rec === rec && seq === voice.seq) finishVoiceRec(rec); };
+      rec.recorder.start();
     } catch (e) {
-      showVoiceError('语音识别启动失败：' + (e.message || e));
+      if (voice.rec !== rec) return;
+      stopVoiceRec();
+      showVoiceError(VOICE_MIC_ERRORS[e.name] || ('麦克风打不开：' + (e.message || e)));
       return;
     }
-    voice.rec = rec;
-    voice.recError = '';
-    rec.onresult = (e) => {
-      if (voice.rec !== rec) return;
-      let t = '';
-      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
-      setVoiceText(t);
+    rec.t0 = Date.now();
+    const tick = () => {
+      const s = Math.floor((Date.now() - rec.t0) / 1000);
+      $('#vc_hint').textContent = `在听 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      if (s >= VOICE_MAX_SECONDS) endVoiceListening();
     };
-    rec.onerror = (e) => { if (voice.rec === rec) voice.recError = e.error || 'unknown'; };
-    rec.onend = () => {
-      if (voice.rec !== rec || seq !== voice.seq) return;
-      voice.rec = null;
-      const text = $('#vc_text').value.trim();
-      const err = voice.recError;
-      if (text) { processVoiceText(text); return; }
-      if (err && err !== 'no-speech' && err !== 'aborted') {
-        showVoiceError(VOICE_REC_ERRORS[err] || ('语音识别出错：' + err));
-        return;
-      }
-      // 附了图、没说话：不算没听清，图可以直接发。
-      if (voice.images.length) {
-        voiceGo('idle');
-        showVoiceAsk();
-        setVoiceHint('图加好了，点发送，或者再说一句');
-        return;
-      }
+    tick();
+    voice.tick = setInterval(tick, 250);
+  }
+  // 说完了：停下录音，onstop 里接着转文字。麦克风还没打开就当取消。
+  function endVoiceListening() {
+    const rec = voice.rec;
+    if (!rec || !rec.recorder) { cancelVoiceListening(); return; }
+    clearInterval(voice.tick);
+    if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+  }
+  function cancelVoiceListening() {
+    voice.seq++;
+    stopVoiceRec();
+    voiceGo('idle');
+    showVoiceAsk();
+    setVoiceHint(voiceIdleHint());
+  }
+  async function finishVoiceRec(rec) {
+    const seconds = (Date.now() - rec.t0) / 1000;
+    const blob = new Blob(rec.chunks, { type: rec.recorder.mimeType || (rec.chunks[0] && rec.chunks[0].type) || '' });
+    stopVoiceRec();
+    const seq = ++voice.seq;
+    const notHeard = () => {
       voiceGo('idle');
       setVoiceBubble('没听清，再说一次？');
       setVoiceHint(voiceIdleHint());
     };
+    if (seconds < 0.5 || !blob.size) { notHeard(); return; }
+    voiceGo('thinking');
+    setVoiceBubble('我听一下');
+    setVoiceHint('正在转成文字…');
+    const form = new FormData();
+    form.append('audio', blob, 'speech');
+    fridgeItems.slice(0, 30).forEach(it => form.append('keywords', String(it.name || '')));
+    let text;
     try {
-      rec.start();
+      text = await requestTranscript(form);
     } catch (e) {
-      voice.rec = null;
-      showVoiceError('语音识别启动失败：' + (e.message || e));
+      if (seq === voice.seq) showVoiceError(e.message || String(e));
       return;
     }
-    voiceGo('listening', () => {
-      clearVoiceResult();
-      setVoiceText('');
-    });
-    showVoiceAsk();
-    setVoiceHint('在听…说完停一下，或者再点一下');
+    if (seq !== voice.seq) return;
+    if (!text) { notHeard(); return; }
+    const typed = $('#vc_text').value.trim();
+    setVoiceText(typed ? `${typed} ${text}` : text);
+    processVoiceText($('#vc_text').value);
+  }
+  async function requestTranscript(form) {
+    const data = await invokeVoiceFn('transcribe', form, '语音转文字失败');
+    return data && typeof data.text === 'string' ? data.text.trim() : '';
   }
   function handleVoiceMic() {
     if (voice.state === 'thinking') return;
-    if (voice.state === 'listening' && voice.rec) {
-      // 手动结束：stop() 会把已经听到的交出来，随后触发 onend 去处理。
-      try { voice.rec.stop(); } catch (_) {}
-      return;
-    }
-    startVoiceListening();
+    if (voice.state === 'listening') cancelVoiceListening();
+    else startVoiceListening();
   }
   function showVoiceError(msg) {
     voiceGo('error', () => {
@@ -2808,7 +2840,7 @@
       el.classList.remove('hidden');
     });
     setVoiceBubble('哎呀，出了点问题');
-    setVoiceHint(SpeechRec ? '点麦克风重说，或者改一改上面的字' : '改一改上面的字再试');
+    setVoiceHint('改一改上面的字再试');
   }
   // ---- 小猪（pig-agent）----
   // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
@@ -2859,17 +2891,18 @@
       },
     };
   }
-  async function requestPigAgent(body) {
+  // 调边缘函数，失败时抛出能直接给用户看的错误。fallback：函数没说原因时用的那句。
+  async function invokeVoiceFn(name, body, fallback) {
     let res;
     try {
-      res = await sb.functions.invoke('pig-agent', { body });
+      res = await sb.functions.invoke(name, { body });
     } catch (e) {
       throw new Error('网络异常：' + (e.message || e));
     }
     const { data, error } = res;
     if (error) {
       // 边缘函数回了非 2xx：把响应体里的 error / detail 读出来。
-      let msg = error.message || '小猪没回应';
+      let msg = error.message || fallback;
       let detail = '';
       try {
         const ctx = error.context;
@@ -2879,9 +2912,13 @@
           if (b && b.detail) detail = b.detail;
         }
       } catch (_) {}
-      console.error('pig-agent failed:', msg, detail);
+      console.error(name + ' failed:', msg, detail);
       throw new Error(detail ? `${msg}\n${detail}` : msg);
     }
+    return data;
+  }
+  async function requestPigAgent(body) {
+    const data = await invokeVoiceFn('pig-agent', body, '小猪没回应');
     if (!data || typeof data !== 'object') throw new Error('小猪返回格式异常');
     return {
       say: typeof data.say === 'string' ? data.say.trim() : '',
@@ -3056,7 +3093,7 @@
     });
     if (items.every(isVoiceAdd)) voiceCountUp(total);
     else setVoiceBubble(say || '这样改，对吗？');
-    setVoiceHint(SpeechRec ? '不对的话，点麦克风重说' : '不对的话，改一改上面的字');
+    setVoiceHint('不对就改上面的字');
   }
   async function processVoiceText(text) {
     const seq = ++voice.seq;
@@ -3109,6 +3146,7 @@
       $('#vc_result_wrap').classList.remove('hidden');
     });
     setVoiceBubble(r.say || (r.detail ? '我看了一下' : '我没太听懂，换个说法试试？'));
+    setVoiceHint(voiceIdleHint());
   }
   // 从冰箱里吃：热量按冰箱那一项现在的数字算；开了余量追踪的顺手把进度加上（和首页「从冰箱选择」同一套算法）。
   async function addEntryFromFridge(fridgeId, amount) {
@@ -3478,7 +3516,23 @@
         processVoiceText(b.dataset.q);
       });
     });
-    $('#vcSendBtn').addEventListener('click', submitVoiceText);
+    $('#vcSendBtn').addEventListener('click', () => {
+      if (voice.state === 'listening') endVoiceListening();
+      else submitVoiceText();
+    });
+    // iPhone 的键盘盖在页面上面，不会把页面顶短：把弹层抬到键盘上方，底下的发送按钮才看得见。
+    if (window.visualViewport) {
+      const vv = window.visualViewport;
+      const liftVoiceSheet = () => {
+        const overlay = $('#voiceSheet');
+        const covered = window.innerHeight - vv.offsetTop - vv.height;
+        const kb = vv.scale < 1.05 && covered > 80 ? Math.round(covered) : 0;
+        overlay.style.setProperty('--kb', kb + 'px');
+        overlay.classList.toggle('kb-open', kb > 0);
+      };
+      vv.addEventListener('resize', liftVoiceSheet);
+      vv.addEventListener('scroll', liftVoiceSheet);
+    }
     $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
     $('#vc_image_file').addEventListener('change', (e) => {
       addVoiceImageFiles(e.target.files);
@@ -3492,7 +3546,7 @@
     $('#vc_text').addEventListener('input', () => {
       syncVoiceCompose();
       fitVoiceText(false);
-      // 手动改了字：停掉识别，旧结果作废，等用户点「确定」或回车再算。
+      // 手动改了字：停掉录音，旧结果作废，等用户点「发送」或回车再算。
       if (voice.state === 'thinking') return;
       voice.seq++;
       stopVoiceRec();
