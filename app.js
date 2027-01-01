@@ -17,9 +17,10 @@
   };
   // 写死的身体数据 / 每日基础支出 / 计划运动量（默认值）。
   // CJ 的 BMR 1900 来自手表实测；Katrina 1358 由 Mifflin-St Jeor 公式算得。
+  // 年龄由生日自动算（ageFrom）。
   const USER_PROFILES = {
-    cj:      { gender: '男', age: 22, height: 177, weight: 78.4, bmr: 1900, exercise: 800 },
-    katrina: { gender: '女', age: 25, height: 167, weight: 60, bmr: 1358, exercise: 350 },
+    cj:      { gender: '男', birthday: '2003-07-18', height: 177, weight: 78.4, bmr: 1900, exercise: 800 },
+    katrina: { gender: '女', birthday: '2000-11-16', height: 167, weight: 60, bmr: 1358, exercise: 350 },
   };
   const EMAIL_TO_USER = {};
   const EMAIL_TO_KEY = {};
@@ -54,6 +55,9 @@
   // 体重锚点日期（'YYYY-MM-DD'）：缺口从这天起按每日已实现缺口自动扣减。
   // null = 没锚点，缺口只按静态体重差算。
   let weightSetDate = null;
+  // 设置页里改了还没保存的卡片。为 true 时 renderSettings 不覆盖输入框。
+  const settingsDraft = { deficit: false, weight: false };
+  let editingEntryId = null;
   let dailyExercise = 0;
   let todayEntries = [];
   let historyData = {};
@@ -487,6 +491,11 @@
     userName = u ? u.name : String(email || '').split('@')[0];
     profile = userKey ? USER_PROFILES[userKey] : null;
   }
+  // 周岁：今年生日还没到就少算一岁。
+  function ageFrom(bday, today) {
+    const age = Number(today.slice(0, 4)) - Number(bday.slice(0, 4));
+    return today.slice(5) < bday.slice(5) ? age - 1 : age;
+  }
   function persistSnapshot() {
     // 只在会话确认过、且这个用户的 loadAll 已经成功跑完后才存——否则换账号后
     // 新用户刚登录、旧用户的数据还在内存里时（切后台触发的保存）会把 A 的记录
@@ -608,6 +617,10 @@
   function showLogin(msg) {
     hideInitOverlay();
     syncReset();
+    // 没保存的修改和开着的编辑弹层属于上一个账号，别带到下一次登录。
+    settingsDraft.deficit = settingsDraft.weight = false;
+    paintSettingsDraft();
+    closeEntryEdit();
     clearSnapshot(); // 回到登录页 = 这台设备上的会话不再可信，别再用旧快照抢先画
     $('#loginOverlay').classList.remove('hidden');
     $('#loginError').textContent = msg || '';
@@ -1197,12 +1210,60 @@
       del.appendChild(icon('xmark'));
       del.addEventListener('click', () => removeEntry(e.id));
 
-      li.appendChild(lead);
-      li.appendChild(left);
-      li.appendChild(kcal);
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'entry-edit';
+      edit.setAttribute('aria-label', `编辑 ${e.name}，${fmt(e.calories)} 大卡`);
+      edit.append(lead, left, kcal);
+      edit.addEventListener('click', () => openEntryEdit(e));
+      li.appendChild(edit);
       li.appendChild(del);
       list.appendChild(li);
     }
+  }
+  // ---------- 编辑今日记录 ----------
+  function openEntryEdit(entry) {
+    editingEntryId = entry.id;
+    $('#e_name').value = entry.name;
+    $('#e_kcal').value = round1(entry.calories);
+    syncEntrySaveBtn();
+    openSheet('#entrySheet');
+  }
+  function closeEntryEdit() {
+    editingEntryId = null;
+    closeSheet('#entrySheet');
+  }
+  // 和原来不一样的字段；没改就是空对象。
+  function entryPatch(entry) {
+    const patch = {};
+    const name = $('#e_name').value.trim();
+    const kcal = round1(parseFloat($('#e_kcal').value));
+    if (name !== entry.name) patch.name = name;
+    if (kcal !== round1(entry.calories)) patch.calories = kcal;
+    return patch;
+  }
+  function syncEntrySaveBtn() {
+    const entry = todayEntries.find(e => e.id === editingEntryId);
+    $('#entrySaveBtn').disabled = !entry || Object.keys(entryPatch(entry)).length === 0;
+  }
+  async function handleSaveEntry() {
+    const btn = $('#entrySaveBtn');
+    const id = editingEntryId;
+    const entry = todayEntries.find(e => e.id === id);
+    if (!entry) { closeEntryEdit(); return; } // 开着弹层时这条被删了或跨了午夜
+    if (btn.disabled) return;
+    const patch = entryPatch(entry);
+    if (patch.name === '') { toast('请输入食物名称'); return; }
+    if ('calories' in patch && !(patch.calories >= 0 && isFinite(patch.calories))) { toast('请输入有效的热量值'); return; }
+    btn.disabled = true; btn.textContent = '保存中…';
+    const updated = await updateEntryFields(id, patch);
+    btn.textContent = '保存';
+    if (updated) {
+      renderToday();
+      if (editingEntryId === id) closeEntryEdit();
+      toast('已保存', 'ok');
+    }
+    syncEntrySaveBtn();
   }
   // 副标题去重：「来自冰箱」「AI 估算」由左侧图标表达，直接输入的「95 大卡」和右侧数字重复。
   function entryDetail(e) {
@@ -1602,13 +1663,11 @@
     }
   }
   function renderSettings() {
-    $('#deficitInput').value = round1(deficit);
+    if (!settingsDraft.deficit) $('#deficitInput').value = round1(deficit);
     const wcInput = $('#weightCurrentInput');
     const wtInput = $('#weightTargetInput');
-    if (document.activeElement !== wcInput) {
+    if (!settingsDraft.weight) {
       wcInput.value = weightCurrent != null ? round1(weightCurrent) : '';
-    }
-    if (document.activeElement !== wtInput) {
       wtInput.value = weightTarget != null ? round1(weightTarget) : '';
     }
     if (profile) wcInput.placeholder = String(round1(profile.weight));
@@ -1623,10 +1682,34 @@
       $('#settingsTarget').textContent = fmt(targetIntake());
       const shownWeight = weightCurrent != null ? weightCurrent : profile.weight;
       $('#settingsBodyInfo').innerHTML = [
-        ['性别', profile.gender, ''], ['年龄', profile.age, '岁'],
+        ['性别', profile.gender, ''], ['年龄', ageFrom(profile.birthday, todayStr()), '岁'],
         ['身高', profile.height, 'cm'], ['体重', round1(shownWeight), 'kg'],
       ].map(([k, v, u]) => `<div class="metric"><span class="metric-label">${k}</span><span class="metric-val">${escapeHtml(v)}<small>${u}</small></span></div>`).join('');
     }
+  }
+
+  // 输入框和已保存的值不一样 = 有草稿，展开「取消 / 保存」；改回原值就收起。
+  function syncSettingsDraft() {
+    const differs = (sel, saved) => {
+      const el = $(sel);
+      if (el.value === '') return saved != null || el.validity.badInput;
+      return saved == null || parseFloat(el.value) !== round1(saved);
+    };
+    settingsDraft.deficit = differs('#deficitInput', deficit);
+    settingsDraft.weight = differs('#weightCurrentInput', weightCurrent) || differs('#weightTargetInput', weightTarget);
+    paintSettingsDraft();
+  }
+  function paintSettingsDraft() {
+    $('#deficitSaveBar').classList.toggle('open', settingsDraft.deficit);
+    $('#weightSaveBar').classList.toggle('open', settingsDraft.weight);
+  }
+  // 丢掉草稿（取消、保存成功、登出），输入框回到已保存的值。
+  function clearSettingsDraft(key) {
+    settingsDraft[key] = false;
+    paintSettingsDraft();
+    const el = document.activeElement;
+    if (el && el.closest && el.closest('#tab-settings .card')) el.blur();
+    renderSettings();
   }
 
   // ---------- Day detail (往日查看 / 编辑) ----------
@@ -3492,6 +3575,7 @@
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       if (!$('#dayDetailOverlay').classList.contains('hidden')) closeDayDetail();
+      else if (!$('#entrySheet').classList.contains('hidden')) closeEntryEdit();
       else if (!$('#fridgeSheet').classList.contains('hidden')) closeFridgeSheet();
       else if (!$('#voiceSheet').classList.contains('hidden')) closeVoice();
     });
@@ -3675,6 +3759,24 @@
       }
     });
 
+    [['deficit', '#deficitInput', '#saveDeficitBtn', '#cancelDeficitBtn'],
+      ['weight', '#weightCurrentInput, #weightTargetInput', '#saveWeightBtn', '#cancelWeightBtn']].forEach(([key, inputs, save, cancel]) => {
+      $$(inputs).forEach(el => {
+        el.addEventListener('input', syncSettingsDraft);
+        el.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          if (settingsDraft[key]) $(save).click(); else el.blur();
+        });
+      });
+      $(cancel).addEventListener('click', () => clearSettingsDraft(key));
+    });
+    $('#entryCancelBtn').addEventListener('click', closeEntryEdit);
+    $('#entrySaveBtn').addEventListener('click', handleSaveEntry);
+    $('#entrySheet').addEventListener('click', (e) => { if (e.target === $('#entrySheet')) closeEntryEdit(); });
+    ['#e_name', '#e_kcal'].forEach(sel => {
+      $(sel).addEventListener('input', syncEntrySaveBtn);
+      $(sel).addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) handleSaveEntry(); });
+    });
     $('#saveDeficitBtn').addEventListener('click', async () => {
       const v = parseFloat($('#deficitInput').value);
       if (!isFinite(v) || v < 0) { toast('请输入有效数值'); return; }
@@ -3686,7 +3788,7 @@
       btn.disabled = true; const old = btn.textContent; btn.textContent = '保存中…';
       const ok = await saveDeficit(round1(v));
       btn.disabled = false; btn.textContent = old;
-      if (ok) { renderToday(); renderStats(); renderSettings(); toast('已保存', 'ok'); }
+      if (ok) { clearSettingsDraft('deficit'); renderToday(); renderStats(); toast('已保存', 'ok'); }
     });
     $('#saveWeightBtn').addEventListener('click', async () => {
       const cur = plausibleWeight($('#weightCurrentInput').value);
@@ -3697,7 +3799,7 @@
       btn.disabled = true; const old = btn.textContent; btn.textContent = '保存中…';
       const ok = await saveWeights(round1(cur), round1(tgt));
       btn.disabled = false; btn.textContent = old;
-      if (ok) { renderToday(); renderSettings(); toast('已保存', 'ok'); }
+      if (ok) { clearSettingsDraft('weight'); renderToday(); toast('已保存', 'ok'); }
     });
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden) { persistSnapshot(); return; }
