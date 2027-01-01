@@ -2354,7 +2354,7 @@
   // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Opus 5.6），连同今天的记录、冰箱和最近几天的数据。
   // 也可以附图片（饭的照片、营养成分表、订单截图），小猪看图估热量；只发图不说话也行。
   // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
-  // 有操作的先列出来，点了确定才真的写库。前端不按字面去猜这句话是什么意思，全听小猪的。
+  // 只是记吃的就直接写库，给一个撤销按钮；有改、删、动冰箱的先列出来，点了确定才写。前端不按字面去猜这句话是什么意思，全听小猪的。
   // 浏览器不能录音、或者 transcribe 没部署 / 没配 key 时，不显示语音按钮，只打字（键盘上的听写照样能用）。
   const canRecord = !!(window.MediaRecorder && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const VOICE_READY_KEY = 'calorie_calc_voice_ready'; // 上次问到的「语音能不能用」，下次打开不用等
@@ -2364,9 +2364,10 @@
   // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
   // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
+  // undo：刚直接记下的那几条，点「撤销」就删掉（null = 没有可撤销的）。
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, tick: 0, closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
+  const voice = { state: 'idle', rec: null, seq: 0, items: null, undo: null, tick: 0, closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2641,6 +2642,8 @@
   }
   function clearVoiceResult() {
     voice.items = null;
+    voice.undo = null;
+    $('#vcAddBtn').className = 'primary-btn full';
     $('#vc_result_wrap').classList.add('hidden');
     $('#vc_items').innerHTML = '';
     $('#vc_asked').classList.add('hidden');
@@ -3057,7 +3060,7 @@
   function voiceCountUp(total) {
     $('.vc-bubble').classList.remove('waiting');
     const el = $('#vc_bubble');
-    swapText(el, e => { e.innerHTML = '一共 <b>0</b> 大卡，要记下来吗？'; });
+    swapText(el, e => { e.innerHTML = '记好啦，一共 <b>0</b> 大卡'; });
     const b = el.querySelector('b');
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) { b.textContent = fmt(total); return; }
@@ -3082,18 +3085,62 @@
   }
   // 等确认的清单。
   function showVoicePlan(items, say) {
-    let total = 0;
     voiceGo('result', () => {
       clearVoiceResult();
       voice.items = items;
-      total = renderVoiceItems(items);
+      renderVoiceItems(items);
       $('#vc_result').classList.remove('hidden');
       $('.vc-foot').classList.remove('hidden');
       $('#vc_result_wrap').classList.remove('hidden');
     });
-    if (items.every(isVoiceAdd)) voiceCountUp(total);
-    else setVoiceBubble(say || '这样改，对吗？');
+    setVoiceBubble(say || '这样改，对吗？');
     setVoiceHint('不对就改上面的字');
+  }
+  // 只是记吃的：不用确认，直接写进今天，再把记了什么列出来，底下是「撤销」。
+  async function recordVoiceAdds(items) {
+    const seq = voice.seq;
+    const { added } = await applyVoiceItems(items);
+    if (added.length) { renderToday(); renderFridge(); }
+    // 写库的时候弹层关了：用底部的提示条告诉他记好了。
+    if (seq !== voice.seq) { showLastEntriesToast(added); return; }
+    if (!added.length) { showVoicePlan(items, '没记上，再点一次试试？'); return; }
+    let total = 0;
+    voiceGo('answer', () => {
+      clearVoiceResult();
+      setVoiceText('');
+      total = renderVoiceItems(items);
+      voice.undo = added;
+      const btn = $('#vcAddBtn');
+      btn.textContent = '撤销';
+      btn.className = 'tinted-btn full';
+      $('#vc_result').classList.remove('hidden');
+      $('.vc-foot').classList.remove('hidden');
+      $('#vc_result_wrap').classList.remove('hidden');
+    });
+    if (added.length < items.length) setVoiceBubble(`记了 ${added.length} 项，另外 ${items.length - added.length} 项没成`);
+    else voiceCountUp(total);
+    setVoiceHint(voiceIdleHint());
+    hopPig();
+  }
+  async function undoVoiceAdds() {
+    const seq = voice.seq;
+    const btn = $('#vcAddBtn');
+    btn.disabled = true;
+    for (const e of voice.undo) await removeEntry(e.id);
+    btn.disabled = false;
+    if (seq !== voice.seq) return;
+    const left = voice.undo.filter(u => todayEntries.some(e => e.id === u.id));
+    if (left.length) { voice.undo = left; return; } // 删除失败的提示 removeEntry 已经弹过
+    voice.dialog.push({ role: 'user', text: '（撤销了刚才记的）' });
+    voiceGo('idle', clearVoiceResult);
+    setVoiceBubble('撤销了，重新说一次？');
+    setVoiceHint(voiceIdleHint());
+  }
+  function hopPig() {
+    const pig = $('.vc-pig');
+    pig.classList.remove('hop');
+    void pig.offsetWidth;
+    pig.classList.add('hop');
   }
   async function processVoiceText(text) {
     const seq = ++voice.seq;
@@ -3129,7 +3176,9 @@
     const items = resolvePigActions(r.actions, refs);
     const asked = images.length ? `${text ? text + ' ' : ''}（发了 ${images.length} 张图）` : text;
     voice.dialog.push({ role: 'user', text: asked });
-    voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? '（打算：' + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
+    const autoAdd = items.length > 0 && items.every(isVoiceAdd);
+    voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? (autoAdd ? '（已记下：' : '（打算：') + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
+    if (autoAdd) { await recordVoiceAdds(items); return; }
     if (items.length) { showVoicePlan(items, r.say); return; }
     // 小猪想动的那几条一条都对不上（编号是错的，或者改了等于没改）：别把它那句「要不要这么办」原样放出来。
     if (r.actions.length) { r.say = '我没找到你说的那一条，再说清楚一点？'; r.detail = ''; }
@@ -3204,6 +3253,7 @@
     return { done, added };
   }
   async function handleAddVoice() {
+    if (voice.undo) { await undoVoiceAdds(); return; }
     if (!voice.items || voice.items.length === 0) return;
     const seq = voice.seq;
     const items = voice.items;
@@ -3222,10 +3272,7 @@
     // 小猪跳一下再收起。
     voice.items = null;
     setVoiceBubble(done < items.length ? `做完了 ${done} 项，另外 ${items.length - done} 项没成` : (items.every(isVoiceAdd) ? '记好啦！' : '搞定啦！'));
-    const pig = $('.vc-pig');
-    pig.classList.remove('hop');
-    void pig.offsetWidth;
-    pig.classList.add('hop');
+    hopPig();
     setTimeout(() => { if (seq === voice.seq) closeVoice(); }, done < items.length ? 1600 : 620);
   }
 
