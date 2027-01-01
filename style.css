@@ -1490,6 +1490,23 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   animation: vc-wiggle 1.8s ease-in-out infinite;
 }
 .voice-fab:active { transform: scale(0.9); }
+/* 数据还没加载好（disabled）：小猪换成转圈，好了再弹回来 */
+.voice-fab img, .voice-fab-spin { transition: opacity 0.2s ease, scale 0.3s var(--spring); }
+.voice-fab-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  border: 3px solid var(--label-3);
+  border-top-color: var(--green);
+  opacity: 0;
+  scale: 0.5;
+  pointer-events: none;
+}
+.voice-fab:disabled { cursor: default; transform: none; }
+.voice-fab:disabled img { opacity: 0; scale: 0.5; }
+.voice-fab:disabled .voice-fab-spin { opacity: 1; scale: 1; animation: spin 0.8s linear infinite; }
 
 /* 聊天界面：标题、对话、输入区从上到下排，只有对话那一块滚动。
    高度跟着对话走：话少时贴着内容，话多了往上长，到顶了才在里面滚。 */
@@ -1684,4 +1701,6 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  /* 转圈是「还在加载」的唯一提示，放慢但不停 */
+  .voice-fab:disabled .voice-fab-spin { animation-duration: 1.6s !important; }
 }
