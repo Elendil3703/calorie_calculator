@@ -2475,14 +2475,47 @@
     if (text != null) n.textContent = text;
     return n;
   }
-  // 滚到最新。小猪答得很长时，停在你问的那句，从头往下读，不直接跳到末尾。
-  // toEnd：键盘弹起来时用，直接看最后几行。
-  function scrollChat(toEnd) {
+  // 滚到最新那条消息的开头（后面放得下就到底），小猪答得长时从头往下读。滚动和面板长高都带动画。
+  // change：要改的内容。先量好旧位置再改，才能从旧位置滑过去。
+  // toEnd：键盘弹起来时用，直接看最后几行。instant：不要动画，刚打开面板时用。
+  const CHAT_GLIDE_MS = 480;
+  let chatGlide = null;
+  function stopChatGlide() {
+    if (!chatGlide) return;
+    cancelAnimationFrame(chatGlide.raf);
+    chatGlide = null;
+    vcSheet().style.height = '';
+  }
+  function scrollChat({ change, toEnd, instant } = {}) {
     const log = $('#vc_log');
-    const mine = log.querySelectorAll('.vc-msg.me');
-    const last = mine[mine.length - 1];
-    const bottom = log.scrollHeight - log.clientHeight;
-    log.scrollTop = last && !toEnd ? Math.min(bottom, last.offsetTop - 8) : bottom;
+    const sheet = vcSheet();
+    const h0 = sheet.offsetHeight;
+    const s0 = log.scrollTop;
+    stopChatGlide();
+    if (change) change();
+    const h1 = sheet.offsetHeight;
+    const last = log.lastElementChild;
+    const bottom = Math.max(0, log.scrollHeight - log.clientHeight);
+    const s1 = last && !toEnd ? Math.min(bottom, Math.max(0, last.offsetTop - 8)) : bottom;
+    const grow = h1 > h0 + 1;
+    const still = instant || !h0 || !h1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (still || (!grow && Math.abs(s1 - s0) < 2)) { log.scrollTop = s1; return; }
+    const g = { raf: 0, scroll: true };
+    chatGlide = g;
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - t0) / CHAT_GLIDE_MS));
+      if (t === 1) {
+        stopChatGlide();
+        if (g.scroll) log.scrollTop = s1;
+        return;
+      }
+      const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2;
+      if (grow) sheet.style.height = (h0 + (h1 - h0) * k) + 'px';
+      if (g.scroll) log.scrollTop = s0 + (s1 - s0) * k;
+      g.raf = requestAnimationFrame(step);
+    };
+    step(t0);
   }
   // 加一条消息。who: 'me' / 'pig'。一开始只有跳动的小点，用 fillMsg 填内容。
   function addMsg(who) {
@@ -2501,17 +2534,25 @@
     dots.append(el('i'), el('i'), el('i'));
     body.appendChild(dots);
     row.appendChild(body);
-    $('#vc_log').appendChild(row);
-    scrollChat();
+    scrollChat({ change: () => $('#vc_log').appendChild(row) });
     return row;
   }
   // parts：字符串（一个气泡）或现成的元素，空的跳过。
   function fillMsg(row, ...parts) {
-    row.classList.remove('waiting');
-    row.querySelector('.vc-body').replaceChildren(
-      ...parts.filter(Boolean).map(p => (typeof p === 'string' ? el('div', 'vc-bubble', p) : p)));
-    scrollChat();
+    scrollChat({ change: () => {
+      row.classList.remove('waiting');
+      row.querySelector('.vc-body').replaceChildren(
+        ...parts.filter(Boolean).map(p => (typeof p === 'string' ? el('div', 'vc-bubble', p) : p)));
+    } });
     return row;
+  }
+  // 小猪的长回答：一行一段，段首空两个字，段和段之间留一点距离。
+  function longBubble(text) {
+    const lines = String(text || '').split('\n').map(t => t.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    const box = el('div', 'vc-bubble vc-long');
+    lines.forEach(t => box.appendChild(el('p', '', t)));
+    return box;
   }
   // 小猪的提示（没听清、出错了），不算对话内容。连着来几条只留最后一条。retry：给一个「重试」按钮。
   function pigNotice(text, retry) {
@@ -2705,13 +2746,16 @@
     setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
     fitVoiceText(false);
-    scrollChat();
+    scrollChat({ instant: true });
     checkVoiceReady();
     if (!greet) return;
     // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，先只有跳动的小点。
     // 接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
     const row = addMsg('pig');
-    if (voiceGreet.sig === sig && voiceGreet.text) { fillMsg(row, voiceGreet.text); return; }
+    const ready = voiceGreet.sig === sig && voiceGreet.text;
+    if (ready) fillMsg(row, voiceGreet.text);
+    scrollChat({ instant: true }); // 面板自己正在滑上来，里面就别再动了
+    if (ready) return;
     let settled = false;
     const settle = (text) => {
       if (settled) return;
@@ -3206,7 +3250,7 @@
     let recorded = false;
     if (autoAdd) recorded = await recordVoiceAdds(row, items, r.say);
     else if (items.length) showVoicePlan(row, items, r.say);
-    else fillMsg(row, r.say || (r.detail ? '' : '我没太听懂，换个说法试试？'), r.detail);
+    else fillMsg(row, r.say || (r.detail ? '' : '我没太听懂，换个说法试试？'), longBubble(r.detail));
     if (seq !== voice.seq) return;
     voice.dialog.push({ role: 'user', text: images.length ? `${text ? text + ' ' : ''}（发了 ${images.length} 张图）` : text });
     voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? (recorded ? '（已记下：' : '（打算：') + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
@@ -3552,17 +3596,24 @@
     // iPhone 的键盘盖在页面上面，不会把页面顶短：把弹层抬到键盘上方，底下的发送按钮才看得见。
     if (window.visualViewport) {
       const vv = window.visualViewport;
+      let lastKb = 0;
       const liftVoiceSheet = () => {
         const overlay = $('#voiceSheet');
         const covered = window.innerHeight - vv.offsetTop - vv.height;
         const kb = vv.scale < 1.05 && covered > 80 ? Math.round(covered) : 0;
+        if (kb === lastKb) return; // 键盘没变，只是页面在动：别打断正在看的位置
+        lastKb = kb;
         overlay.style.setProperty('--kb', kb + 'px');
         overlay.classList.toggle('kb-open', kb > 0);
-        scrollChat(true);
+        scrollChat({ toEnd: kb > 0 });
       };
       vv.addEventListener('resize', liftVoiceSheet);
       vv.addEventListener('scroll', liftVoiceSheet);
     }
+    // 手指一碰对话就不再自动滚，听用户的。
+    ['pointerdown', 'touchstart', 'wheel'].forEach(t => {
+      $('#vc_log').addEventListener(t, () => { if (chatGlide) chatGlide.scroll = false; }, { passive: true });
+    });
     $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
     $('#vc_image_file').addEventListener('change', (e) => {
       addVoiceImageFiles(e.target.files);
