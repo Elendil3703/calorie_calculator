@@ -454,7 +454,7 @@
   </div>
 
   <!-- 菠萝小猪：说一句、打一句或者发张图，小猪（pig-agent 边缘函数，Opus 5.6）决定怎么办：
-       记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。要改数据的先列出来，点了确定才执行。 -->
+       记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。记吃的直接记下、可以撤销；改、删、动冰箱的先列出来，点了确定才执行。 -->
   <div id="voiceSheet" class="overlay sheet-overlay hidden">
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
       <div class="sheet-grabber" aria-hidden="true"></div>
@@ -553,7 +553,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270101a"></script>
+  <script src="app.js?v=20270101b"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>
