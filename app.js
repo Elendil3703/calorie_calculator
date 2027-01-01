@@ -2348,7 +2348,8 @@
   }
 
   // ---------- 语音记录 ----------
-  // 底部的菠萝小猪按钮打开 #voiceSheet：小猪问一句，你打字，或者点「语音」录一段。
+  // 底部的菠萝小猪按钮打开 #voiceSheet，是一个聊天界面：对话（#vc_log）在上面一人一句往下排，
+  // 输入框和发送按钮固定在最底下。你打字，或者点「语音」录一段。
   // 录音交给 transcribe 边缘函数（OpenAI gpt-transcribe）转成字。不用浏览器自带的语音识别：
   // iOS 27 的 Safari 第二次起就听不到声音（WebKit 321436）。
   // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Opus 5.6），连同今天的记录、冰箱和最近几天的数据。
@@ -2361,13 +2362,12 @@
   const VOICE_MAX_SECONDS = 60;
   // rec：正在录的那一段 { stream, ctx, chunks, samples, t0 }。tick：录音计时器。
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
-  // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
-  // items：小猪打算做、等用户点确定的操作（null = 没有待确认的）。
-  // undo：刚直接记下的那几条，点「撤销」就删掉（null = 没有可撤销的）。
-  // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）；关了重开就清空。
+  // plan：小猪打算做、等用户点确定的那条消息（null = 没有），接着说别的就作废。
+  // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）。
+  // chatKey：对话属于哪个账号、哪天、哪一餐。关了重开还在；换了餐再问候一句，换了天或账号就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  const voice = { state: 'idle', rec: null, seq: 0, items: null, undo: null, tick: 0, closing: null, countRaf: 0, flips: [], ask: '', openSeq: 0, dialog: [], images: [] };
+  const voice = { state: 'idle', rec: null, seq: 0, plan: null, tick: 0, closing: null, chatKey: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2465,42 +2465,71 @@
     $('#vc_mic_label').textContent = state === 'listening' ? '取消' : '语音';
     syncVoiceCompose();
   }
-  // 换文字时重放一次淡入，不然字是硬切的。
-  function swapText(el, apply) {
-    apply(el);
-    el.classList.remove('swap');
-    void el.offsetWidth;
-    el.classList.add('swap');
-  }
-  function setVoiceBubble(text) {
-    if (voice.countRaf) { cancelAnimationFrame(voice.countRaf); voice.countRaf = 0; }
-    $('.vc-bubble').classList.remove('waiting');
-    const el = $('#vc_bubble');
-    if (el.textContent === text) return;
-    swapText(el, e => { e.textContent = text; });
-  }
   function setVoiceHint(text) {
-    const el = $('#vc_hint');
-    if (el.textContent === text) return;
-    swapText(el, e => { e.textContent = text; });
+    $('#vc_hint').textContent = text;
   }
-  // 换状态。弹层会变高 / 变矮，用 FLIP 过渡（先量旧位置，改完再量新位置，从旧位置用 transform 滑到新位置），不然会跳一下。
-  // 上一次还没滑完又变了：从眼下看到的位置接着滑。入场动画还在跑就不插手。
-  function voiceGo(state, mutate) {
-    const sheet = vcSheet();
-    const top0 = sheet.getBoundingClientRect().top;
-    if (mutate) mutate();
-    setVoiceState(state);
-    for (const a of voice.flips) a.cancel();
-    voice.flips = [];
-    if (!sheet.animate || !sheet.getAnimations) return;
-    if (sheet.getAnimations().some(a => a.playState === 'running')) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const opts = { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
-    const dy = top0 - sheet.getBoundingClientRect().top;
-    if (Math.abs(dy) >= 1) {
-      voice.flips.push(sheet.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], opts));
+  // ---- 聊天记录 ----
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  // 滚到最新。小猪答得很长时，停在你问的那句，从头往下读，不直接跳到末尾。
+  // toEnd：键盘弹起来时用，直接看最后几行。
+  function scrollChat(toEnd) {
+    const log = $('#vc_log');
+    const mine = log.querySelectorAll('.vc-msg.me');
+    const last = mine[mine.length - 1];
+    const bottom = log.scrollHeight - log.clientHeight;
+    log.scrollTop = last && !toEnd ? Math.min(bottom, last.offsetTop - 8) : bottom;
+  }
+  // 加一条消息。who: 'me' / 'pig'。一开始只有跳动的小点，用 fillMsg 填内容。
+  function addMsg(who) {
+    const row = el('div', 'vc-msg waiting ' + who);
+    if (who === 'pig') {
+      const pig = el('div', 'vc-pig');
+      pig.setAttribute('aria-hidden', 'true');
+      const img = el('img');
+      img.src = 'pig.png?v=20260707a';
+      img.alt = '';
+      pig.appendChild(img);
+      row.appendChild(pig);
     }
+    const body = el('div', 'vc-body');
+    const dots = el('div', 'vc-bubble vc-dots');
+    dots.append(el('i'), el('i'), el('i'));
+    body.appendChild(dots);
+    row.appendChild(body);
+    $('#vc_log').appendChild(row);
+    scrollChat();
+    return row;
+  }
+  // parts：字符串（一个气泡）或现成的元素，空的跳过。
+  function fillMsg(row, ...parts) {
+    row.classList.remove('waiting');
+    row.querySelector('.vc-body').replaceChildren(
+      ...parts.filter(Boolean).map(p => (typeof p === 'string' ? el('div', 'vc-bubble', p) : p)));
+    scrollChat();
+    return row;
+  }
+  // 小猪的提示（没听清、出错了），不算对话内容。连着来几条只留最后一条。retry：给一个「重试」按钮。
+  function pigNotice(text, retry) {
+    const prev = $('#vc_log').lastElementChild;
+    if (prev && prev.classList.contains('notice')) prev.remove();
+    const row = addMsg('pig');
+    row.classList.add('notice');
+    let btn = null;
+    if (retry) {
+      btn = el('button', 'tinted-btn', '重试');
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        if (voice.state !== 'idle') return;
+        row.remove();
+        retry();
+      });
+    }
+    fillMsg(row, text, btn);
   }
   // 底部的大按钮：平时是「发送」，没东西可发时是灰的；录音时变成「说完了」。
   function syncVoiceCompose() {
@@ -2570,17 +2599,13 @@
       wrap.appendChild(thumb);
     });
   }
-  // 图片加了 / 删了：正在听就停下，旧的结果作废（它是按之前的图算的），回到待发送的样子。
+  // 图片加了 / 删了：正在录就停下。
   function voiceImagesChanged() {
-    voice.seq++;
-    stopVoiceRec();
-    voiceGo('idle', () => {
-      clearVoiceResult();
-      renderVoiceThumbs();
-      syncVoiceCompose();
-    });
-    showVoiceAsk();
+    if (voice.state === 'listening') cancelVoiceListening();
+    renderVoiceThumbs();
+    syncVoiceCompose();
     setVoiceHint(voice.images.length ? '图加好了，可以直接发送' : voiceIdleHint());
+    scrollChat();
   }
   async function addVoiceImageFiles(files) {
     if (voice.state === 'thinking') return;
@@ -2601,18 +2626,13 @@
     if (openSeq !== voice.openSeq || voice.state === 'thinking') return;
     voice.images.push(...added);
     voiceImagesChanged();
-    if (failed) showVoiceError(failed);
+    if (failed) toast(failed);
     else if (hitLimit) toast(`最多添加 ${MAX_AI_IMAGES} 张图片`);
   }
   // 点图片按钮：系统的选图界面会打断录音，先把它停掉。
   function handleVoicePhotoBtn() {
     if (voice.state === 'thinking') return;
-    if (voice.state === 'listening') {
-      voice.seq++;
-      stopVoiceRec();
-      voiceGo('idle');
-      setVoiceHint(voiceIdleHint());
-    }
+    if (voice.state === 'listening') cancelVoiceListening();
     $('#vc_image_file').click();
   }
   // 输入框跟着内容长高，最多 6 行（CSS 的 max-height），再多就在框里滚。
@@ -2633,25 +2653,6 @@
     syncVoiceCompose();
     fitVoiceText(true);
   }
-  // 把开场白放进气泡；Claude 那句还没回来（voice.ask 是空的）就只显示跳动的小点。
-  function showVoiceAsk() {
-    if (voice.ask) { setVoiceBubble(voice.ask); return; }
-    if (voice.countRaf) { cancelAnimationFrame(voice.countRaf); voice.countRaf = 0; }
-    $('#vc_bubble').textContent = '';
-    $('.vc-bubble').classList.add('waiting');
-  }
-  function clearVoiceResult() {
-    voice.items = null;
-    voice.undo = null;
-    $('#vcAddBtn').className = 'primary-btn full';
-    $('#vc_result_wrap').classList.add('hidden');
-    $('#vc_items').innerHTML = '';
-    $('#vc_asked').classList.add('hidden');
-    $('#vc_detail').classList.add('hidden');
-    $('#vc_detail').textContent = '';
-    $('#vc_error').classList.add('hidden');
-    $('#vc_error').textContent = '';
-  }
   const voiceReady = () => canRecord && localStorage.getItem(VOICE_READY_KEY) === '1';
   function voiceIdleHint() {
     return voiceReady() ? '' : '也可以用键盘上的听写';
@@ -2669,17 +2670,12 @@
   function resetVoice() {
     voice.seq++;
     stopVoiceRec();
-    clearVoiceResult();
+    voice.plan = null;
+    voice.dialog = [];
     voice.images = [];
+    $('#vc_log').replaceChildren();
     renderVoiceThumbs();
     setVoiceText('');
-    $('.vc-pig').classList.remove('hop');
-    $('#vc_bubble').classList.remove('swap');
-    $('#vc_bubble').textContent = voice.ask;
-    $('.vc-bubble').classList.toggle('waiting', !voice.ask);
-    $('#vc_hint').classList.remove('swap');
-    $('#vc_hint').textContent = voiceIdleHint();
-    $('#vcMicBtn').classList.toggle('hidden', !voiceReady());
     setVoiceState('idle');
   }
   // 放掉麦克风。录到的东西不要了。
@@ -2695,39 +2691,44 @@
     if (!requireSession()) return;
     const overlay = $('#voiceSheet');
     if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
-    // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，气泡里先只有跳动的小点。
     const ctx = voiceGreetContext();
     const sig = voiceGreetSig(ctx);
-    const cached = voiceGreet.sig === sig ? voiceGreet.text : '';
-    voice.ask = cached;
     const openSeq = ++voice.openSeq;
-    voice.dialog = [];
-    resetVoice();
+    const dayKey = [session.user.id, currentDate || todayStr()].join('|');
+    const chatKey = dayKey + '|' + voiceMealSlot(ctx.hour).key;
+    if (!voice.chatKey.startsWith(dayKey + '|')) resetVoice();
+    // 还没聊过（只有上次的开场白）就重新问候，不留着旧的那句。
+    else if (voice.state === 'idle' && !voice.dialog.length) $('#vc_log').replaceChildren();
+    const greet = voice.state === 'idle' && (!$('#vc_log').childElementCount || voice.chatKey !== chatKey);
+    voice.chatKey = chatKey;
+    $('#vcMicBtn').classList.toggle('hidden', !voiceReady());
+    setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
     fitVoiceText(false);
+    scrollChat();
     checkVoiceReady();
-    if (cached) return;
-    // 等 Claude 那句。接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
+    if (!greet) return;
+    // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，先只有跳动的小点。
+    // 接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
+    const row = addMsg('pig');
+    if (voiceGreet.sig === sig && voiceGreet.text) { fillMsg(row, voiceGreet.text); return; }
     let settled = false;
-    let timer = 0;
     const settle = (text) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (openSeq !== voice.openSeq) return;
-      voice.ask = text || localVoiceGreeting(ctx);
-      // 气泡这会儿在显示别的（在算、出了结果、报了错）就不动它，回到开场白时再用。
-      if ($('.vc-bubble').classList.contains('waiting')) voiceGo(voice.state, showVoiceAsk);
+      if (openSeq === voice.openSeq) fillMsg(row, text || localVoiceGreeting(ctx));
+      else row.remove();
     };
-    timer = setTimeout(() => settle(''), VOICE_GREET_WAIT_MS);
+    const timer = setTimeout(() => settle(''), VOICE_GREET_WAIT_MS);
     fetchVoiceGreeting(ctx, sig).then(settle);
   }
   function closeVoice() {
     const overlay = $('#voiceSheet');
     if (overlay.classList.contains('hidden') || voice.closing) return;
-    voice.seq++;
     voice.openSeq++;
-    stopVoiceRec();
+    // 已经发出去的让它做完，重开还能看到回答；正在录的就不要了。
+    if (voice.state === 'listening') cancelVoiceListening();
     overlay.classList.add('closing');
     voice.closing = setTimeout(() => {
       voice.closing = null;
@@ -2785,14 +2786,8 @@
     const seq = ++voice.seq;
     const rec = { stream: null, ctx: null, chunks: [], samples: 0, peak: 0, t0: 0 };
     voice.rec = rec;
-    // 有结果或出错时框里是上一句，重说就换掉；平时打了一半的字留着，说的接在后面。
-    const restart = voice.state === 'result' || voice.state === 'error';
     $('#vc_text').blur();
-    voiceGo('listening', () => {
-      clearVoiceResult();
-      if (restart) setVoiceText('');
-    });
-    showVoiceAsk();
+    setVoiceState('listening');
     setVoiceHint('正在打开麦克风…');
     try {
       rec.ctx = new AudioContext(); // 要在点击的当下建，Safari 才让它跑起来
@@ -2817,7 +2812,9 @@
     } catch (e) {
       if (voice.rec !== rec) return;
       stopVoiceRec();
-      showVoiceError(VOICE_MIC_ERRORS[e.name] || ('麦克风打不开：' + (e.message || e)));
+      setVoiceState('idle');
+      setVoiceHint(voiceIdleHint());
+      pigNotice(VOICE_MIC_ERRORS[e.name] || ('麦克风打不开：' + (e.message || e)));
       return;
     }
     rec.t0 = Date.now();
@@ -2838,43 +2835,41 @@
   function cancelVoiceListening() {
     voice.seq++;
     stopVoiceRec();
-    voiceGo('idle');
-    showVoiceAsk();
+    setVoiceState('idle');
     setVoiceHint(voiceIdleHint());
   }
-  async function finishVoiceRec(rec) {
+  function finishVoiceRec(rec) {
     const rate = rec.ctx.sampleRate;
     stopVoiceRec();
-    const seq = ++voice.seq;
-    const notHeard = () => {
-      voiceGo('idle');
-      setVoiceBubble('没听清，再说一次？');
-      setVoiceHint(voiceIdleHint());
-    };
+    setVoiceState('idle');
+    setVoiceHint(voiceIdleHint());
     // 点开说了半天却一点声音都没收到：是麦克风没给声音，不是没说清楚。
     if (Date.now() - rec.t0 > 1500 && rec.peak === 0) {
-      showVoiceError('麦克风没有声音传过来。再点一次「语音」试试，还不行就刷新网页。');
+      pigNotice('麦克风没有声音传过来。再点一次「语音」试试，还不行就刷新网页。');
       return;
     }
-    if (rec.samples < rate * 0.4) { notHeard(); return; }
-    voiceGo('thinking');
-    setVoiceBubble('我听一下');
+    if (rec.samples < rate * 0.4) { pigNotice('没听清，再说一次？'); return; }
+    transcribeAndSend(encodeWav(rec.chunks, rec.samples, rate));
+  }
+  // 录音转成字，当成你说的那句发给小猪。框里打了一半的字接在前面。
+  async function transcribeAndSend(wav) {
+    const seq = ++voice.seq;
+    const row = addMsg('me');
+    setVoiceState('thinking');
     setVoiceHint('正在转成文字…');
     const form = new FormData();
-    form.append('audio', encodeWav(rec.chunks, rec.samples, rate), 'speech.wav');
+    form.append('audio', wav, 'speech.wav');
     fridgeItems.slice(0, 30).forEach(it => form.append('keywords', String(it.name || '')));
-    let text;
-    try {
-      text = await requestTranscript(form);
-    } catch (e) {
-      if (seq === voice.seq) showVoiceError(e.message || String(e));
-      return;
-    }
+    let text = '', err = null;
+    try { text = await requestTranscript(form); } catch (e) { err = e; }
     if (seq !== voice.seq) return;
-    if (!text) { notHeard(); return; }
+    row.remove();
+    setVoiceState('idle');
+    setVoiceHint(voiceIdleHint());
+    if (err) { pigNotice(err.message || String(err), () => transcribeAndSend(wav)); return; }
+    if (!text.replace(/[。.！!？?，,\s]/g, '')) { pigNotice('没听清，再说一次？'); return; }
     const typed = $('#vc_text').value.trim();
-    setVoiceText(typed ? `${typed} ${text}` : text);
-    processVoiceText($('#vc_text').value);
+    sendToPig(typed ? `${typed} ${text}` : text);
   }
   async function requestTranscript(form) {
     const data = await invokeVoiceFn('transcribe', form, '语音转文字失败');
@@ -2884,17 +2879,6 @@
     if (voice.state === 'thinking') return;
     if (voice.state === 'listening') cancelVoiceListening();
     else startVoiceListening();
-  }
-  function showVoiceError(msg) {
-    voiceGo('error', () => {
-      voice.items = null;
-      $('#vc_result_wrap').classList.add('hidden');
-      const el = $('#vc_error');
-      el.textContent = msg;
-      el.classList.remove('hidden');
-    });
-    setVoiceBubble('哎呀，出了点问题');
-    setVoiceHint($('#vc_text').value.trim() ? '改一改上面的字再试' : '再试一次');
   }
   // ---- 小猪（pig-agent）----
   // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
@@ -3036,10 +3020,11 @@
     return out;
   }
   const isVoiceAdd = it => it.kind === 'add';
-  // 待确认的操作列成一张清单：记的、改的（原来 → 现在）、删的（划掉）、冰箱的。返回新记的那几条的合计。
-  function renderVoiceItems(items) {
-    const ul = $('#vc_items');
-    ul.innerHTML = '';
+  // 操作列成一张清单：记的、改的（原来 → 现在）、删的（划掉）、冰箱的。全是记吃的、又不止一条时带合计。
+  function voiceItemsCard(items) {
+    const card = el('div', 'ai-result');
+    const ul = el('ul', 'ai-items vc-items');
+    card.appendChild(ul);
     const basisText = b => (b === 'per_serving' ? '每份' : '每 100g');
     items.forEach((it, i) => {
       let cls = 'direct', ico = 'flame', title = '', note = '', kcal = null, old = null;
@@ -3072,7 +3057,6 @@
         note = `从冰箱删掉 · ${basisText(it.item.basis)}`;
       }
       const li = document.createElement('li');
-      li.style.setProperty('--k', i);
       if (cls === 'del') li.classList.add('del');
       const lead = document.createElement('span');
       lead.className = 'lead ' + cls;
@@ -3092,38 +3076,12 @@
       li.appendChild(k);
       ul.appendChild(li);
     });
-    let k = items.length;
-    const adds = items.filter(isVoiceAdd);
-    const allAdds = adds.length === items.length;
-    const total = adds.reduce((s, it) => s + Number(it.calories), 0);
-    const totalEl = $('#vc_total');
-    $('#vc_kcal').textContent = fmt(total);
-    const showTotal = allAdds && adds.length >= 2;
-    totalEl.classList.toggle('hidden', !showTotal);
-    if (showTotal) totalEl.style.setProperty('--k', k++);
-    $('#vc_reasoning').classList.add('hidden');
-    const btn = $('#vcAddBtn');
-    btn.textContent = allAdds ? '添加' : '确定';
-    btn.style.setProperty('--k', k);
-    return total;
-  }
-  // 气泡里的合计从 0 数上去。
-  function voiceCountUp(total) {
-    $('.vc-bubble').classList.remove('waiting');
-    const el = $('#vc_bubble');
-    swapText(el, e => { e.innerHTML = '记好啦，一共 <b>0</b> 大卡'; });
-    const b = el.querySelector('b');
-    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduce) { b.textContent = fmt(total); return; }
-    const t0 = performance.now();
-    const dur = 620;
-    const step = (now) => {
-      const p = Math.min(1, (now - t0) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      b.textContent = fmt(p < 1 ? Math.round(total * eased) : total);
-      voice.countRaf = p < 1 ? requestAnimationFrame(step) : 0;
-    };
-    voice.countRaf = requestAnimationFrame(step);
+    if (items.length >= 2 && items.every(isVoiceAdd)) {
+      const total = el('div', 'ai-total');
+      total.append(el('span', '', '合计'), el('span', 'num', `${fmt(items.reduce((sum, it) => sum + Number(it.calories), 0))} 大卡`));
+      card.appendChild(total);
+    }
+    return card;
   }
   // 一条操作写成一句话，记进对话上下文里（小猪下一句要知道自己上一句打算干什么）。
   function describeVoiceItem(it) {
@@ -3134,119 +3092,125 @@
     if (it.kind === 'fridge_update') return `改冰箱里的「${it.item.name}」`;
     return `从冰箱删掉「${it.item.name}」`;
   }
-  // 等确认的清单。
-  function showVoicePlan(items, say) {
-    voiceGo('result', () => {
-      clearVoiceResult();
-      voice.items = items;
-      renderVoiceItems(items);
-      $('#vc_result').classList.remove('hidden');
-      $('.vc-foot').classList.remove('hidden');
-      $('#vc_result_wrap').classList.remove('hidden');
-    });
-    setVoiceBubble(say || '这样改，对吗？');
-    setVoiceHint('不对就改上面的字');
+  // 清单下面那一排：左边一句状态，右边按钮。buttons: [[文字, 类名, 点了做什么]]
+  function voiceFoot(status, buttons) {
+    const foot = el('div', 'vc-foot');
+    if (status) foot.appendChild(el('span', 'vc-status', status));
+    for (const [label, cls, onClick] of buttons || []) {
+      const b = el('button', cls, label);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      foot.appendChild(b);
+    }
+    return foot;
   }
-  // 只是记吃的：不用确认，直接写进今天，再把记了什么列出来，底下是「撤销」。
-  async function recordVoiceAdds(items) {
-    const seq = voice.seq;
+  const setFoot = (row, foot) => { row.querySelector('.vc-foot').replaceWith(foot); };
+  const lockFoot = (row, on) => row.querySelectorAll('.vc-foot button').forEach(b => { b.disabled = on; });
+
+  // 等确认的清单：点了确定才执行；接着说别的就作废。
+  function showVoicePlan(row, items, say) {
+    voice.plan = row;
+    fillMsg(row, say || '这样改，对吗？', voiceItemsCard(items), voiceFoot('', [
+      ['不用了', 'tinted-btn', () => dropVoicePlan()],
+      ['确定', 'primary-btn', () => runVoicePlan(row, items)],
+    ]));
+  }
+  function dropVoicePlan() {
+    if (!voice.plan) return;
+    setFoot(voice.plan, voiceFoot('没有执行'));
+    voice.plan = null;
+    voice.dialog.push({ role: 'user', text: '（没有点确定，刚才打算的没执行）' });
+  }
+  async function runVoicePlan(row, items) {
+    if (voice.plan !== row || voice.state === 'thinking') return;
+    voice.plan = null;
+    lockFoot(row, true);
+    const { done, added } = await applyVoiceItems(items);
+    if (done === 0) { voice.plan = row; lockFoot(row, false); return; } // 失败的提示写库函数已经弹过
+    renderToday();
+    renderFridge();
+    if ($('#voiceSheet').classList.contains('hidden')) showLastEntriesToast(added);
+    setFoot(row, voiceFoot(done < items.length ? `做完了 ${done} 项，另外 ${items.length - done} 项没成` : '✓ 搞定啦'));
+    voice.dialog.push({ role: 'user', text: '（点了确定，已经执行）' });
+    hopPig(row);
+  }
+  // 只是记吃的：不用确认，直接写进今天，再把记了什么列出来，旁边一个「撤销」。
+  async function recordVoiceAdds(row, items, say) {
     const { added } = await applyVoiceItems(items);
-    if (added.length) { renderToday(); renderFridge(); }
+    if (!added.length) { showVoicePlan(row, items, '没记上，再点一次确定试试？'); return false; }
+    renderToday();
+    renderFridge();
     // 写库的时候弹层关了：用底部的提示条告诉他记好了。
-    if (seq !== voice.seq) { showLastEntriesToast(added); return; }
-    if (!added.length) { showVoicePlan(items, '没记上，再点一次试试？'); return; }
-    let total = 0;
-    voiceGo('answer', () => {
-      clearVoiceResult();
-      setVoiceText('');
-      total = renderVoiceItems(items);
-      voice.undo = added;
-      const btn = $('#vcAddBtn');
-      btn.textContent = '撤销';
-      btn.className = 'tinted-btn full';
-      $('#vc_result').classList.remove('hidden');
-      $('.vc-foot').classList.remove('hidden');
-      $('#vc_result_wrap').classList.remove('hidden');
-    });
-    if (added.length < items.length) setVoiceBubble(`记了 ${added.length} 项，另外 ${items.length - added.length} 项没成`);
-    else voiceCountUp(total);
-    setVoiceHint(voiceIdleHint());
-    hopPig();
+    if ($('#voiceSheet').classList.contains('hidden')) showLastEntriesToast(added);
+    const status = added.length < items.length ? `记了 ${added.length} 项，另外 ${items.length - added.length} 项没成` : '✓ 已记进今天';
+    fillMsg(row, say || '记好啦', voiceItemsCard(items), voiceFoot(status, [
+      ['撤销', 'tinted-btn', () => undoVoiceAdds(row, added)],
+    ]));
+    hopPig(row);
+    return true;
   }
-  async function undoVoiceAdds() {
-    const seq = voice.seq;
-    const btn = $('#vcAddBtn');
-    btn.disabled = true;
-    for (const e of voice.undo) await removeEntry(e.id);
-    btn.disabled = false;
-    if (seq !== voice.seq) return;
-    const left = voice.undo.filter(u => todayEntries.some(e => e.id === u.id));
-    if (left.length) { voice.undo = left; return; } // 删除失败的提示 removeEntry 已经弹过
-    voice.dialog.push({ role: 'user', text: '（撤销了刚才记的）' });
-    voiceGo('idle', clearVoiceResult);
-    setVoiceBubble('撤销了，重新说一次？');
-    setVoiceHint(voiceIdleHint());
+  async function undoVoiceAdds(row, added) {
+    lockFoot(row, true);
+    for (const e of added) if (todayEntries.some(t => t.id === e.id)) await removeEntry(e.id);
+    // 删除失败的提示 removeEntry 已经弹过，按钮留着可以再点。
+    if (added.some(e => todayEntries.some(t => t.id === e.id))) { lockFoot(row, false); return; }
+    row.classList.add('undone');
+    setFoot(row, voiceFoot('已撤销'));
+    voice.dialog.push({ role: 'user', text: `（撤销了：${added.map(e => e.name).join('、')}）` });
   }
-  function hopPig() {
-    const pig = $('.vc-pig');
-    pig.classList.remove('hop');
-    void pig.offsetWidth;
-    pig.classList.add('hop');
+  function hopPig(row) {
+    row.querySelector('.vc-pig').classList.add('hop');
   }
-  async function processVoiceText(text) {
-    const seq = ++voice.seq;
-    stopVoiceRec();
+  // 把框里的字和图当成一句话发出去。
+  function sendToPig(text) {
+    if (voice.state === 'thinking') return;
     text = String(text || '').trim().slice(0, 300);
     const images = voice.images.map(i => i.dataUrl);
-    if (!text.replace(/[。.！!？?，,\s]/g, '')) {
-      text = '';
-      if (!images.length) {
-        voiceGo('idle', clearVoiceResult);
-        setVoiceBubble('没听清，再说一次？');
-        setVoiceHint(voiceIdleHint());
-        return;
-      }
+    if (!text && !images.length) return;
+    dropVoicePlan();
+    let pics = null;
+    if (images.length) {
+      pics = el('div', 'vc-pics');
+      images.forEach(src => { const im = el('img'); im.src = src; im.alt = '发给小猪的图片'; pics.appendChild(im); });
     }
-    voiceGo('thinking', clearVoiceResult);
-    setVoiceBubble(images.length ? '我看一下' : '我想一下');
+    fillMsg(addMsg('me'), pics, text);
+    voice.images = [];
+    renderVoiceThumbs();
+    setVoiceText('');
+    askPig(text, images);
+  }
+  async function askPig(text, images) {
+    const seq = ++voice.seq;
+    const uid = session && session.user ? session.user.id : '';
+    const row = addMsg('pig');
+    setVoiceState('thinking');
     setVoiceHint(images.length ? '小猪在看图…' : '小猪在想…');
+    const finish = () => { setVoiceState('idle'); setVoiceHint(voiceIdleHint()); };
     const { refs, body } = pigRequestBody(text, images);
     let r;
     try {
       r = await requestPigAgent(body);
-      if (seq !== voice.seq) return;
     } catch (e) {
       if (seq !== voice.seq) return;
-      showVoiceError(e.message || String(e));
+      row.remove();
+      finish();
+      pigNotice(e.message || String(e), () => askPig(text, images));
       return;
     }
-    // 图已经给小猪看过了，用掉就清；接着说「把它改成 200」不用再带图。
-    voice.images = [];
-    renderVoiceThumbs();
-    syncVoiceCompose();
+    // 等的时候换了天或换了账号：这句话不算数了，绝不能记到别人名下。
+    if (seq !== voice.seq || !session || session.user.id !== uid) return;
     const items = resolvePigActions(r.actions, refs);
-    const asked = images.length ? `${text ? text + ' ' : ''}（发了 ${images.length} 张图）` : text;
-    voice.dialog.push({ role: 'user', text: asked });
     const autoAdd = items.length > 0 && items.every(isVoiceAdd);
-    voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? (autoAdd ? '（已记下：' : '（打算：') + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
-    if (autoAdd) { await recordVoiceAdds(items); return; }
-    if (items.length) { showVoicePlan(items, r.say); return; }
     // 小猪想动的那几条一条都对不上（编号是错的，或者改了等于没改）：别把它那句「要不要这么办」原样放出来。
-    if (r.actions.length) { r.say = '我没找到你说的那一条，再说清楚一点？'; r.detail = ''; }
-    // 只是回答：话放气泡里，多说的放下面的卡片。输入框清空，方便接着问；刚才问的那句写在卡片上面。
-    voiceGo('answer', () => {
-      clearVoiceResult();
-      setVoiceText('');
-      $('#vc_result').classList.add('hidden');
-      $('.vc-foot').classList.add('hidden');
-      $('#vc_asked').textContent = '你说：' + asked;
-      $('#vc_asked').classList.remove('hidden');
-      $('#vc_detail').textContent = r.detail;
-      $('#vc_detail').classList.toggle('hidden', !r.detail);
-      $('#vc_result_wrap').classList.remove('hidden');
-    });
-    setVoiceBubble(r.say || (r.detail ? '我看了一下' : '我没太听懂，换个说法试试？'));
-    setVoiceHint(voiceIdleHint());
+    if (r.actions.length && !items.length) { r.say = '我没找到你说的那一条，再说清楚一点？'; r.detail = ''; }
+    let recorded = false;
+    if (autoAdd) recorded = await recordVoiceAdds(row, items, r.say);
+    else if (items.length) showVoicePlan(row, items, r.say);
+    else fillMsg(row, r.say || (r.detail ? '' : '我没太听懂，换个说法试试？'), r.detail);
+    if (seq !== voice.seq) return;
+    voice.dialog.push({ role: 'user', text: images.length ? `${text ? text + ' ' : ''}（发了 ${images.length} 张图）` : text });
+    voice.dialog.push({ role: 'pig', text: [r.say, r.detail, items.length ? (recorded ? '（已记下：' : '（打算：') + items.map(describeVoiceItem).join('；') + '）' : ''].filter(Boolean).join(' ') });
+    finish();
   }
   // 从冰箱里吃：热量按冰箱那一项现在的数字算；开了余量追踪的顺手把进度加上（和首页「从冰箱选择」同一套算法）。
   async function addEntryFromFridge(fridgeId, amount) {
@@ -3303,30 +3267,6 @@
     }
     return { done, added };
   }
-  async function handleAddVoice() {
-    if (voice.undo) { await undoVoiceAdds(); return; }
-    if (!voice.items || voice.items.length === 0) return;
-    const seq = voice.seq;
-    const items = voice.items;
-    const btn = $('#vcAddBtn');
-    btn.disabled = true;
-    const old = btn.textContent;
-    btn.textContent = items.every(isVoiceAdd) ? '添加中…' : '处理中…';
-    const { done, added } = await applyVoiceItems(items);
-    btn.disabled = false;
-    btn.textContent = old;
-    if (done === 0) return;
-    renderToday();
-    renderFridge();
-    showLastEntriesToast(added);
-    if (seq !== voice.seq || $('#voiceSheet').classList.contains('hidden')) return;
-    // 小猪跳一下再收起。
-    voice.items = null;
-    setVoiceBubble(done < items.length ? `做完了 ${done} 项，另外 ${items.length - done} 项没成` : (items.every(isVoiceAdd) ? '记好啦！' : '搞定啦！'));
-    hopPig();
-    setTimeout(() => { if (seq === voice.seq) closeVoice(); }, done < items.length ? 1600 : 620);
-  }
-
 
   function updateQuantityPreview() {
     const amount = parseFloat($('#q_amount').value);
@@ -3597,21 +3537,12 @@
       if (e.target === $('#voiceSheet')) closeVoice();
     });
     $('#vcMicBtn').addEventListener('click', handleVoiceMic);
-    $('#vcAddBtn').addEventListener('click', handleAddVoice);
-    const submitVoiceText = () => {
-      const text = $('#vc_text').value.trim();
-      if ((!text && !voice.images.length) || voice.state === 'thinking') return;
-      $('#vc_text').blur();
-      processVoiceText(text);
-    };
+    const submitVoiceText = () => sendToPig($('#vc_text').value);
     // 常用的几句：点一下等于替用户说了这句话。
     $$('#vc_quick .vc-chip').forEach(b => {
       b.addEventListener('click', () => {
-        if (voice.state === 'thinking') return;
-        voice.seq++;
-        stopVoiceRec();
-        setVoiceText(b.dataset.q);
-        processVoiceText(b.dataset.q);
+        if (voice.state === 'listening') cancelVoiceListening();
+        sendToPig(b.dataset.q);
       });
     });
     $('#vcSendBtn').addEventListener('click', () => {
@@ -3627,6 +3558,7 @@
         const kb = vv.scale < 1.05 && covered > 80 ? Math.round(covered) : 0;
         overlay.style.setProperty('--kb', kb + 'px');
         overlay.classList.toggle('kb-open', kb > 0);
+        scrollChat(true);
       };
       vv.addEventListener('resize', liftVoiceSheet);
       vv.addEventListener('scroll', liftVoiceSheet);
@@ -3644,17 +3576,7 @@
     $('#vc_text').addEventListener('input', () => {
       syncVoiceCompose();
       fitVoiceText(false);
-      // 手动改了字：停掉录音，旧结果作废，等用户点「发送」或回车再算。
-      if (voice.state === 'thinking') return;
-      voice.seq++;
-      stopVoiceRec();
-      // 小猪刚回答完（没有待确认的操作）：这是在接着问，回答留着不动。
-      if (voice.state === 'answer') return;
-      if (voice.state !== 'idle' || voice.items || !$('#vc_error').classList.contains('hidden')) {
-        voiceGo('idle', clearVoiceResult);
-        showVoiceAsk();
-        setVoiceHint(voiceIdleHint());
-      }
+      if (voice.state === 'listening') cancelVoiceListening(); // 改用打字了
     });
     $$('#fridgeModeSeg .seg').forEach(b => {
       b.addEventListener('click', () => setFridgeMode(b.dataset.fmode));

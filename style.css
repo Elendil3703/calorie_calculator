@@ -1447,76 +1447,68 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 }
 .voice-fab:active { transform: scale(0.9); }
 
+/* 聊天界面：标题、对话、输入区从上到下排，只有对话那一块滚动 */
+.voice-sheet {
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 40px - var(--safe-t));
+  max-height: 780px;
+  padding-bottom: 14px;
+  overflow: hidden;
+}
+.voice-sheet > * { flex: none; }
 .voice-sheet .sheet-head { margin-bottom: 6px; }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
-
-/* 小猪 + 对话气泡。小猪三层：最外层管入场，中间层管姿态（听 / 想 / 跳），图片自己一直轻轻晃。 */
-.vc-stage { display: flex; align-items: flex-end; gap: 14px; padding: 0 4px; margin-bottom: 16px; }
-.vc-pig { flex: none; width: 84px; transform-origin: 50% 100%; animation: vc-pig-in 0.62s var(--spring) 0.1s both; }
-.vc-pig-pose { transform-origin: 50% 90%; transition: transform 0.5s var(--spring); }
-.vc-pig img {
-  display: block;
-  width: 100%; height: auto;
-  transform-origin: 50% 85%;
-  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.14));
-  animation: vc-wiggle 2.4s ease-in-out infinite;
+.voice-sheet .vc-log {
+  position: relative; /* scrollChat 用 offsetTop */
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -16px;
+  padding: 6px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  outline: none;
 }
-@keyframes vc-pig-in { from { opacity: 0; transform: translateY(28px) scale(0.5) rotate(-14deg); } }
+.vc-msg { flex: none; display: flex; align-items: flex-start; gap: 8px; animation: vc-msg-in 0.36s var(--ease) both; }
+@keyframes vc-msg-in { from { opacity: 0; transform: translateY(12px); } }
+.vc-msg.me { justify-content: flex-end; }
+.vc-body { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; max-width: calc(100% - 52px); }
+.vc-msg.me .vc-body { align-items: flex-end; max-width: 82%; }
+.vc-bubble {
+  padding: 10px 15px;
+  border-radius: 20px 20px 20px 6px;
+  background: var(--card);
+  font-size: 16px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.vc-msg.me .vc-bubble { border-radius: 20px 20px 6px 20px; background: var(--green); color: #fff; }
+.vc-msg.notice .vc-bubble { color: var(--label-2); }
+/* 小猪头像，最新那条的会轻轻晃 */
+.vc-pig { flex: none; width: 44px; }
+.vc-pig img { display: block; width: 100%; height: auto; transform-origin: 50% 85%; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14)); }
+.vc-msg:last-child .vc-pig img { animation: vc-wiggle 2.4s ease-in-out infinite; }
 @keyframes vc-wiggle { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
-.voice-sheet[data-state="listening"] .vc-pig-pose { transform: rotate(-7deg) scale(1.07); }
-.voice-sheet[data-state="thinking"] .vc-pig-pose { transform: translateY(2px) scale(0.96); }
-.voice-sheet[data-state="result"] .vc-pig-pose { transform: scale(1.04); }
-.vc-pig.hop .vc-pig-pose { animation: vc-hop 0.62s var(--ease); }
+.vc-pig.hop { animation: vc-hop 0.62s var(--ease); }
 @keyframes vc-hop {
   0% { transform: translateY(0) scale(1); }
-  28% { transform: translateY(-24px) scale(1.06, 0.95); }
+  28% { transform: translateY(-14px) scale(1.06, 0.95); }
   55% { transform: translateY(0) scale(0.94, 1.06); }
-  76% { transform: translateY(-7px) scale(1); }
+  76% { transform: translateY(-4px) scale(1); }
   100% { transform: translateY(0) scale(1); }
 }
-
-.vc-bubble {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  margin-bottom: 20px;
-  padding: 12px 16px;
-  border-radius: 20px;
-  background: var(--card);
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.38;
-  min-height: 95px; /* 三行字的高度（开场白通常三行）：换成短句时气泡不变矮，小猪不会被顶动 */
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  transform-origin: 0 85%;
-  animation: vc-bubble-in 0.5s var(--spring) 0.32s both;
-}
-.vc-bubble::before {
-  content: '';
-  position: absolute;
-  left: -5px; bottom: 15px;
-  width: 14px; height: 14px;
-  border-radius: 3px;
-  background: inherit;
-  transform: rotate(45deg);
-}
-@keyframes vc-bubble-in { from { opacity: 0; transform: scale(0.4); } }
-.vc-bubble-text { position: relative; display: block; }
-.vc-bubble-text b { font-family: var(--font-round); font-variant-numeric: tabular-nums; color: var(--tint); }
-.vc-bubble-text.swap, .vc-hint.swap { animation: vc-text-in 0.34s var(--ease) both; }
-@keyframes vc-text-in { from { opacity: 0; transform: translateY(6px); } }
-.vc-dots { position: relative; display: none; gap: 4px; margin-left: 8px; }
-.voice-sheet[data-state="thinking"] .vc-dots { display: inline-flex; }
-/* 等 Claude 写开场白：气泡里只有小点 */
-.vc-bubble.waiting .vc-dots { display: inline-flex; margin-left: 2px; gap: 6px; }
-.vc-bubble.waiting .vc-dots i { width: 8px; height: 8px; }
-.vc-bubble.waiting .vc-bubble-text { display: none; }
-.vc-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.3; animation: vc-dot 1.1s ease-in-out infinite; }
+/* 还在等：气泡里只有跳动的小点 */
+.vc-dots { display: inline-flex; align-items: center; gap: 6px; height: 44px; }
+.vc-dots i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.3; animation: vc-dot 1.1s ease-in-out infinite; }
 .vc-dots i:nth-child(2) { animation-delay: 0.15s; }
 .vc-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes vc-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.3; } 30% { transform: translateY(-4px); opacity: 1; } }
+.vc-pics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.vc-pics img { width: 112px; height: 112px; object-fit: cover; border-radius: 16px; display: block; }
 
 /* 大输入框：字占满整行，下面一排小按钮；发送是弹层底下整行宽的大按钮 */
 .vc-compose { padding: 4px 8px 8px; margin-bottom: 12px; border-radius: 25px; background: var(--card); }
@@ -1556,9 +1548,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-tool:disabled { opacity: 0.4; }
 .vc-hint { flex: 1; min-width: 0; padding-right: 8px; font-size: 13px; color: var(--label-2); text-align: right; font-variant-numeric: tabular-nums; }
 .vc-thumbs { justify-content: center; }
-.vc-send { margin-bottom: 14px; }
 .vc-send:disabled { opacity: 0.4; }
-.voice-sheet[data-state="result"] .vc-send { display: none; } /* 这时底下的大按钮是「添加 / 确定」 */
 
 /* 录音时：麦克风图标换成跳动的音柱 */
 .vc-bars { display: none; align-items: center; gap: 3px; height: 19px; color: var(--red); }
@@ -1569,16 +1559,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .voice-sheet[data-state="listening"] .vc-bars { display: inline-flex; }
 @keyframes vc-bar { 0%, 100% { transform: scaleY(0.22); } 50% { transform: scaleY(1); } }
 
-/* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句，给输入框和发送按钮腾地方 */
+/* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句、压矮输入框，给对话腾地方 */
 #voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
 #voiceSheet.kb-open .vc-quick { display: none; }
-#voiceSheet.kb-open .vc-send { margin-bottom: 0; }
+#voiceSheet.kb-open .vc-compose textarea { min-height: 48px; }
 
-/* 常用的几句：一排小胶囊，放不下就横着滑。在听、在想、等确认的时候收起来 */
+/* 常用的几句：一排小胶囊，放不下就横着滑。键盘开着的时候收起来 */
 .vc-quick {
   display: flex;
   gap: 8px;
-  margin: 0 -16px 14px;
+  margin: 0 -16px 10px;
   padding: 0 16px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1597,21 +1587,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   transition: transform 0.2s var(--ease), opacity 0.2s;
 }
 .vc-chip:active { transform: scale(0.95); opacity: 0.7; }
-.voice-sheet:is([data-state="listening"], [data-state="thinking"], [data-state="result"]) .vc-quick { display: none; }
 
-/* 小猪多说的那几句（分析、清单、统计） */
-.vc-asked { margin: 0 4px 8px; font-size: 13px; color: var(--label-2); word-break: break-word; }
-.vc-detail {
-  padding: 13px 16px;
-  margin-bottom: 14px;
-  border-radius: var(--r-group);
-  background: var(--card);
-  font-size: 15px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  animation: vc-item-in 0.44s var(--ease) both;
-}
 /* 要改的东西：删掉的那一行划掉，改的那一行写「原来 → 现在」 */
 .lead.del { background: linear-gradient(135deg, #ff6b61, #ff3b30); }
 .lead.edit { background: linear-gradient(135deg, #ffb340, #ff9500); }
@@ -1620,26 +1596,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-items .kcal.plain::after { content: none; }
 .vc-items .kcal del { margin-right: 5px; font-weight: 500; color: var(--label-3); }
 
-/* 结果：每一行依次浮上来，--k 是行号 */
-.vc-result .ai-result { animation: none; }
+/* 小猪那条消息里的清单，和清单下面的状态、按钮 */
+.vc-body .ai-result { align-self: stretch; margin: 0; animation: none; }
+.vc-body:has(.ai-result) { flex: 1; }
 .vc-items li { justify-content: flex-start; align-items: center; }
 .vc-items .lead { width: 26px; height: 26px; border-radius: 8px; font-size: 15px; }
 .vc-items .name { flex: 1; min-width: 0; }
-.vc-items li, .vc-result .ai-total, .vc-result .ai-reasoning, .vc-foot {
-  animation: vc-item-in 0.44s var(--ease) both;
-  animation-delay: calc(var(--k, 0) * 55ms + 60ms);
-}
-@keyframes vc-item-in { from { opacity: 0; transform: translateY(12px); } }
-/* 「添加」贴在弹层底部：结果多到要滚动时也一直看得见 */
-.vc-foot {
-  position: sticky;
-  bottom: -22px;
-  margin: 0 -16px -22px;
-  padding: 8px 16px 22px;
-  background: linear-gradient(transparent, var(--sheet-bg) 26%);
-}
-.vc-result .ai-result { margin-bottom: 6px; }
-.voice-sheet .ai-error { margin: 0 0 14px; animation: vc-item-in 0.36s var(--ease) both; }
+.vc-msg.undone .ai-result { opacity: 0.45; }
+.vc-foot { align-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 40px; }
+.vc-status { flex: 1; padding-left: 4px; font-size: 14px; color: var(--label-2); }
+.vc-foot .primary-btn { flex: 1; width: auto; height: 44px; }
 
 /* 收起：整层淡出，卡片滑下去。目前只有语音弹层用（closeVoice 加 .closing）。 */
 .sheet-overlay.closing { pointer-events: none; animation: overlay-out 0.3s ease forwards; }
@@ -1651,12 +1617,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
 }
 @media (prefers-color-scheme: dark) {
-  .vc-bubble, .vc-detail, .vc-compose { background: #2c2c2e; }
-}
-@media (max-width: 359px) {
-  .vc-stage { gap: 12px; }
-  .vc-pig { width: 70px; }
-  .vc-bubble { padding: 10px 14px; font-size: 16px; min-height: 109px; } /* 窄屏一行只放 9 个字，开场白要四行 */
+  .vc-msg.pig .vc-bubble, .vc-compose { background: #2c2c2e; }
 }
 /* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
 @media (prefers-reduced-motion: reduce) {
