@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20270101d" />
+  <link rel="stylesheet" href="style.css?v=20270101f" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -321,31 +321,43 @@
 
       <h2 class="group-title">热量缺口</h2>
       <div class="card list-card">
-        <div class="form-group flat">
+        <div class="form-group flat boxed">
           <label class="field">
             <span class="field-label">每日缺口</span>
-            <input type="number" id="deficitInput" inputmode="decimal" />
+            <input type="number" id="deficitInput" inputmode="decimal" enterkeyhint="done" />
             <span class="field-unit">大卡</span>
           </label>
         </div>
-        <button class="row-btn tint" id="saveDeficitBtn">保存</button>
+        <!-- 平时收起，数字改动后才展开（JS: syncSettingsDraft） -->
+        <div class="save-bar" id="deficitSaveBar">
+          <div class="save-bar-inner">
+            <button class="tinted-btn neutral" id="cancelDeficitBtn" type="button">取消</button>
+            <button class="primary-btn" id="saveDeficitBtn" type="button">保存</button>
+          </div>
+        </div>
       </div>
 
       <h2 class="group-title">体重</h2>
       <div class="card list-card">
-        <div class="form-group flat">
+        <div class="form-group flat boxed">
           <label class="field">
             <span class="field-label">当前</span>
-            <input type="number" id="weightCurrentInput" inputmode="decimal" step="0.1" min="0" />
+            <input type="number" id="weightCurrentInput" inputmode="decimal" enterkeyhint="done" step="0.1" min="0" />
             <span class="field-unit">kg</span>
           </label>
           <label class="field">
             <span class="field-label">目标</span>
-            <input type="number" id="weightTargetInput" inputmode="decimal" step="0.1" min="0" />
+            <input type="number" id="weightTargetInput" inputmode="decimal" enterkeyhint="done" step="0.1" min="0" />
             <span class="field-unit">kg</span>
           </label>
         </div>
-        <button class="row-btn tint" id="saveWeightBtn">保存</button>
+        <!-- 平时收起，数字改动后才展开（JS: syncSettingsDraft） -->
+        <div class="save-bar" id="weightSaveBar">
+          <div class="save-bar-inner">
+            <button class="tinted-btn neutral" id="cancelWeightBtn" type="button">取消</button>
+            <button class="primary-btn" id="saveWeightBtn" type="button">保存</button>
+          </div>
+        </div>
       </div>
 
       <h2 class="group-title">身体数据</h2>
@@ -380,6 +392,48 @@
   <button class="voice-fab" id="voiceOpenBtn" type="button" aria-label="菠萝小猪"><img src="pig.png?v=20260707a" alt="" decoding="async" /></button>
 
   <div id="lastEntryToast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- 今日记录：点一条改名称和热量 -->
+  <div id="entrySheet" class="overlay sheet-overlay hidden">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="entrySheetTitle">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <button class="text-btn" id="entryCancelBtn" type="button">取消</button>
+        <h2 id="entrySheetTitle">编辑记录</h2>
+        <button class="text-btn strong" id="entrySaveBtn" type="button">保存</button>
+      </div>
+      <div class="form-group">
+        <label class="field">
+          <span class="field-label">名称</span>
+          <input type="text" id="e_name" placeholder="必填" enterkeyhint="done" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span class="field-label">热量</span>
+          <input type="number" id="e_kcal" inputmode="decimal" min="0" placeholder="0" enterkeyhint="done" />
+          <span class="field-unit">大卡</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- 生日：年龄按它自动算。存在 Supabase 登录账号的资料里，不写进代码（仓库是公开的） -->
+  <div id="birthdaySheet" class="overlay sheet-overlay hidden">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="birthdaySheetTitle">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <button class="text-btn" id="birthdayCancelBtn" type="button">取消</button>
+        <h2 id="birthdaySheetTitle">生日</h2>
+        <button class="text-btn strong" id="birthdaySaveBtn" type="button">保存</button>
+      </div>
+      <div class="form-group">
+        <label class="field">
+          <span class="field-label">出生日期</span>
+          <input type="date" id="b_date" min="1900-01-01" />
+        </label>
+      </div>
+      <p class="field-foot">年龄按生日自动算，只有你自己的账号能看到。</p>
+    </div>
+  </div>
 
   <!-- 冰箱条目：添加 / 编辑 -->
   <div id="fridgeSheet" class="overlay sheet-overlay hidden">
@@ -533,7 +587,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270101e"></script>
+  <script src="app.js?v=20270101f"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>

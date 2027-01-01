@@ -507,6 +507,36 @@ main {
 .field input::placeholder { color: var(--label-3); }
 .field input[type="date"] { color: var(--label-2); -webkit-appearance: none; appearance: none; }
 .field input[type="date"]::-webkit-date-and-time-value { text-align: right; }
+.form-group.boxed .field { min-height: 56px; }
+/* 有框 = 点了能改 */
+.form-group.boxed .field input {
+  flex: none;
+  width: 104px;
+  height: 40px;
+  margin-left: auto;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--sep);
+  font-family: var(--font-round);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: box-shadow 0.2s, background-color 0.2s;
+}
+.form-group.boxed .field input:focus { background: transparent; box-shadow: inset 0 0 0 2px var(--green); }
+.form-group.boxed .field-unit { width: 36px; }
+.save-bar {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 0.32s var(--ease), opacity 0.2s, visibility 0s 0.32s;
+}
+.save-bar.open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
+.save-bar-inner { min-height: 0; overflow: hidden; display: flex; gap: 10px; }
+.save-bar-inner button { flex: 1; width: auto; height: 44px; margin: 6px 0 10px; box-shadow: none; }
+.save-bar-inner .neutral { background: var(--fill); color: var(--label); }
 .field-unit { flex: none; font-size: 17px; color: var(--label-2); }
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 input[type="number"]::-webkit-outer-spin-button,
@@ -949,6 +979,20 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   color: var(--label-2);
   margin-left: 2px;
 }
+/* 整条记录点开编辑；热量带框，提示能改 */
+.entry-edit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  transition: opacity 0.2s;
+}
+.entry-edit:active { opacity: 0.55; }
+.entry-edit .entry-side { gap: 3px; }
+.entry-edit .kcal { padding: 2px 8px; border-radius: 9px; background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--sep); }
+.entry-edit .time { padding-right: 8px; }
 .delete, .edit {
   flex: none;
   width: 30px; height: 30px;
@@ -1184,6 +1228,8 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .metrics:empty { display: none; }
 .metric { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .metric + .metric { border-left: 0.5px solid var(--sep); }
+.metric-btn .metric-val, .metric-add { padding: 0 8px; border-radius: 9px; background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--sep); }
+.metric-add { font-size: 14px; line-height: 24px; font-weight: 600; color: var(--tint); }
 .metric-label { font-size: 12px; font-weight: 600; color: var(--label-2); }
 .metric-val { font-family: var(--font-round); font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .metric-val small { font-family: var(--font); font-size: 12px; font-weight: 500; color: var(--label-2); margin-left: 2px; }
