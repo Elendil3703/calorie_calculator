@@ -1228,8 +1228,6 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .metrics:empty { display: none; }
 .metric { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .metric + .metric { border-left: 0.5px solid var(--sep); }
-.metric-btn .metric-val, .metric-add { padding: 0 8px; border-radius: 9px; background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--sep); }
-.metric-add { font-size: 14px; line-height: 24px; font-weight: 600; color: var(--tint); }
 .metric-label { font-size: 12px; font-weight: 600; color: var(--label-2); }
 .metric-val { font-family: var(--font-round); font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .metric-val small { font-family: var(--font); font-size: 12px; font-weight: 500; color: var(--label-2); margin-left: 2px; }
