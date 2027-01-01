@@ -2356,10 +2356,10 @@
   // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
   // 只是记吃的就直接写库，给一个撤销按钮；有改、删、动冰箱的先列出来，点了确定才写。前端不按字面去猜这句话是什么意思，全听小猪的。
   // 浏览器不能录音、或者 transcribe 没部署 / 没配 key 时，不显示语音按钮，只打字（键盘上的听写照样能用）。
-  const canRecord = !!(window.MediaRecorder && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const canRecord = !!(window.AudioWorkletNode && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const VOICE_READY_KEY = 'calorie_calc_voice_ready'; // 上次问到的「语音能不能用」，下次打开不用等
   const VOICE_MAX_SECONDS = 60;
-  // rec：正在录的那一段 { stream, recorder, chunks, t0 }。tick：录音计时器。
+  // rec：正在录的那一段 { stream, ctx, chunks, samples, t0 }。tick：录音计时器。
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
   // ask：小猪这次的开场白，空串表示 Claude 那句还没回来（气泡里只显示跳动的小点）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
@@ -2688,7 +2688,7 @@
     voice.rec = null;
     clearInterval(voice.tick);
     if (!rec) return;
-    if (rec.recorder && rec.recorder.state !== 'inactive') { try { rec.recorder.stop(); } catch (_) {} }
+    if (rec.ctx && rec.ctx.state !== 'closed') rec.ctx.close().catch(() => {});
     if (rec.stream) rec.stream.getTracks().forEach(t => t.stop());
   }
   function openVoice() {
@@ -2735,6 +2735,45 @@
       closeSheet('#voiceSheet');
     }, 300);
   }
+  // 录音直接拿麦克风的原始采样，自己拼成 WAV。不用 MediaRecorder：iPhone 上它打包出来的文件
+  // OpenAI 有时认不出来（400 "Audio file might be corrupted or unsupported"）。
+  const VOICE_WORKLET = `registerProcessor('pig-recorder', class extends AudioWorkletProcessor {
+    constructor() { super(); this.buf = new Float32Array(1024); this.n = 0; }
+    process(inputs) {
+      const ch = inputs[0][0];
+      if (ch) for (let i = 0; i < ch.length; i++) {
+        this.buf[this.n++] = ch[i];
+        if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+      }
+      return true;
+    }
+  });`;
+  const VOICE_WAV_RATE = 16000; // 语音识别够用，一分钟不到 2 MB
+  // 采样片段拼起来，降到 16k、单声道、16 位的 WAV。
+  function encodeWav(chunks, samples, rate) {
+    const all = new Float32Array(samples);
+    let at = 0;
+    for (const c of chunks) { all.set(c, at); at += c.length; }
+    const step = Math.max(1, rate / VOICE_WAV_RATE);
+    const outRate = Math.round(rate / step);
+    const n = Math.floor(samples / step);
+    const view = new DataView(new ArrayBuffer(44 + n * 2));
+    const str = (pos, t) => { for (let i = 0; i < t.length; i++) view.setUint8(pos + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); view.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, outRate, true); view.setUint32(28, outRate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    str(36, 'data'); view.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      // 每个输出点取对应那一小段的平均，免得高频折回来变成杂音。
+      const from = Math.floor(i * step), to = Math.max(from + 1, Math.floor((i + 1) * step));
+      let sum = 0;
+      for (let j = from; j < to; j++) sum += all[j];
+      const v = Math.max(-1, Math.min(1, sum / (to - from)));
+      view.setInt16(44 + i * 2, Math.round(v * 32767), true);
+    }
+    return new Blob([view], { type: 'audio/wav' });
+  }
   const VOICE_MIC_ERRORS = {
     NotAllowedError: '麦克风没有权限。到浏览器设置里允许一下，或者直接打字。',
     NotFoundError: '没找到麦克风，可以直接打字。',
@@ -2744,7 +2783,7 @@
     if (voice.state === 'thinking') return;
     stopVoiceRec();
     const seq = ++voice.seq;
-    const rec = { stream: null, recorder: null, chunks: [], t0: 0 };
+    const rec = { stream: null, ctx: null, chunks: [], samples: 0, peak: 0, t0: 0 };
     voice.rec = rec;
     // 有结果或出错时框里是上一句，重说就换掉；平时打了一半的字留着，说的接在后面。
     const restart = voice.state === 'result' || voice.state === 'error';
@@ -2756,16 +2795,25 @@
     showVoiceAsk();
     setVoiceHint('正在打开麦克风…');
     try {
+      rec.ctx = new AudioContext(); // 要在点击的当下建，Safari 才让它跑起来
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       // 等授权的时候取消了、或者弹层关了：刚拿到的麦克风马上放掉。
       if (voice.rec !== rec) { stream.getTracks().forEach(t => t.stop()); return; }
       rec.stream = stream;
-      const type = ['audio/webm;codecs=opus', 'audio/mp4'].find(t => MediaRecorder.isTypeSupported(t));
-      rec.recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-      rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
-      // 点了「说完了」、录满了、或者被来电之类打断，都从这里往下走。主动取消的 voice.rec 已经换掉了。
-      rec.recorder.onstop = () => { if (voice.rec === rec && seq === voice.seq) finishVoiceRec(rec); };
-      rec.recorder.start();
+      const url = URL.createObjectURL(new Blob([VOICE_WORKLET], { type: 'text/javascript' }));
+      try { await rec.ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      if (voice.rec !== rec) return;
+      const node = new AudioWorkletNode(rec.ctx, 'pig-recorder', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+      node.port.onmessage = (e) => {
+        rec.chunks.push(e.data);
+        rec.samples += e.data.length;
+        for (const v of e.data) if (Math.abs(v) > rec.peak) rec.peak = Math.abs(v);
+      };
+      rec.ctx.createMediaStreamSource(stream).connect(node);
+      // 被来电之类打断：把已经录到的拿去转。
+      stream.getAudioTracks()[0].onended = () => { if (voice.rec === rec) finishVoiceRec(rec); };
+      await rec.ctx.resume();
+      if (voice.rec !== rec) return;
     } catch (e) {
       if (voice.rec !== rec) return;
       stopVoiceRec();
@@ -2781,12 +2829,11 @@
     tick();
     voice.tick = setInterval(tick, 250);
   }
-  // 说完了：停下录音，onstop 里接着转文字。麦克风还没打开就当取消。
+  // 说完了：停下录音，接着转文字。麦克风还没打开就当取消。
   function endVoiceListening() {
     const rec = voice.rec;
-    if (!rec || !rec.recorder) { cancelVoiceListening(); return; }
-    clearInterval(voice.tick);
-    if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+    if (!rec || !rec.t0) { cancelVoiceListening(); return; }
+    finishVoiceRec(rec);
   }
   function cancelVoiceListening() {
     voice.seq++;
@@ -2796,8 +2843,7 @@
     setVoiceHint(voiceIdleHint());
   }
   async function finishVoiceRec(rec) {
-    const seconds = (Date.now() - rec.t0) / 1000;
-    const blob = new Blob(rec.chunks, { type: rec.recorder.mimeType || (rec.chunks[0] && rec.chunks[0].type) || '' });
+    const rate = rec.ctx.sampleRate;
     stopVoiceRec();
     const seq = ++voice.seq;
     const notHeard = () => {
@@ -2805,12 +2851,17 @@
       setVoiceBubble('没听清，再说一次？');
       setVoiceHint(voiceIdleHint());
     };
-    if (seconds < 0.5 || !blob.size) { notHeard(); return; }
+    // 点开说了半天却一点声音都没收到：是麦克风没给声音，不是没说清楚。
+    if (Date.now() - rec.t0 > 1500 && rec.peak === 0) {
+      showVoiceError('麦克风没有声音传过来。再点一次「语音」试试，还不行就刷新网页。');
+      return;
+    }
+    if (rec.samples < rate * 0.4) { notHeard(); return; }
     voiceGo('thinking');
     setVoiceBubble('我听一下');
     setVoiceHint('正在转成文字…');
     const form = new FormData();
-    form.append('audio', blob, 'speech');
+    form.append('audio', encodeWav(rec.chunks, rec.samples, rate), 'speech.wav');
     fridgeItems.slice(0, 30).forEach(it => form.append('keywords', String(it.name || '')));
     let text;
     try {
@@ -2843,7 +2894,7 @@
       el.classList.remove('hidden');
     });
     setVoiceBubble('哎呀，出了点问题');
-    setVoiceHint('改一改上面的字再试');
+    setVoiceHint($('#vc_text').value.trim() ? '改一改上面的字再试' : '再试一次');
   }
   // ---- 小猪（pig-agent）----
   // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
