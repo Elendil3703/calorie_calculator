@@ -1488,6 +1488,10 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 }
 .vc-msg.me .vc-bubble { border-radius: 20px 20px 6px 20px; background: var(--green); color: #fff; }
 .vc-msg.notice .vc-bubble { color: var(--label-2); }
+/* 长回答：每段段首空两个字，段间留空 */
+.vc-long p { margin: 0; text-indent: 2em; }
+.vc-long p + p { margin-top: 10px; }
+.vc-msg:not(.waiting) .vc-body > * { animation: fade 0.35s ease both; }
 /* 小猪头像，最新那条的会轻轻晃 */
 .vc-pig { flex: none; width: 44px; }
 .vc-pig img { display: block; width: 100%; height: auto; transform-origin: 50% 85%; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14)); }
