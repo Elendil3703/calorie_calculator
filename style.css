@@ -1607,8 +1607,8 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-pics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .vc-pics img { width: 112px; height: 112px; object-fit: cover; border-radius: 16px; display: block; }
 
-/* 大输入框：字占满整行，下面一排小按钮；发送是弹层底下整行宽的大按钮 */
-.vc-compose { position: relative; isolation: isolate; padding: 4px 8px 8px; margin-bottom: 12px; }
+/* 大输入框：字占满整行，只在打字时有 */
+.vc-compose { position: relative; isolation: isolate; padding: 4px 8px 10px; margin-bottom: 12px; animation: fade 0.25s ease; }
 .vc-compose-bg, .vc-compose-bg i { border-radius: 25px; }
 .vc-compose-bg i { background: var(--card); box-shadow: none; }
 .vc-compose textarea {
@@ -1628,41 +1628,131 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   overscroll-behavior: contain;
 }
 .vc-compose textarea::placeholder { color: var(--label-3); }
-.vc-tools { display: flex; align-items: center; gap: 8px; }
-.vc-tool {
-  flex: none;
-  display: inline-flex;
+.vc-hint { height: 18px; padding: 0 8px; font-size: 13px; line-height: 18px; color: var(--label-2); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vc-thumbs { justify-content: center; }
+
+/* 最底下一排：左边切换键盘 / 语音，中间「发送」或「按住 说话」，右边选图片。两种模式下位置不变。
+   有底色：输入框滑上来时从它后面出来。 */
+.vc-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 999px;
+  gap: 10px;
+  background: var(--sheet-bg);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.voice-sheet.gliding .vc-bar { box-shadow: 0 14px 0 var(--sheet-bg); } /* 连同底下的留白一起挡住，圆角由面板裁 */
+.vc-round {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 50px; height: 50px;
+  border-radius: 50%;
   background: var(--fill);
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 25px;
   transition: transform 0.2s var(--ease), opacity 0.2s;
 }
-.vc-tool .icon { font-size: 19px; }
-.vc-tool:active { transform: scale(0.95); }
-.vc-tool:disabled { opacity: 0.4; }
-.vc-hint { flex: 1; min-width: 0; padding-right: 8px; font-size: 13px; color: var(--label-2); text-align: right; font-variant-numeric: tabular-nums; }
-.vc-thumbs { justify-content: center; }
+.vc-round:active { transform: scale(0.92); }
+.vc-round:disabled { opacity: 0.4; }
+.vc-send { flex: 1; width: auto; min-width: 0; }
 .vc-send:disabled { opacity: 0.4; }
+.vc-hold {
+  flex: 1;
+  min-width: 0;
+  height: 50px;
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 17px;
+  font-weight: 600;
+  touch-action: none; /* 手指往上滑是取消，不是滚动 */
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.vc-hold:disabled { opacity: 0.4; }
+.voice-sheet:not([data-input="voice"]) :is(.vc-hold, .vc-pics-only),
+.voice-sheet[data-input="voice"] :is(.vc-compose, .vc-send),
+.voice-sheet:not(.has-pics) .vc-pics-only { display: none; }
+.vc-pics-only { width: 100%; margin-bottom: 12px; }
 
-/* 录音时：麦克风图标换成跳动的音柱 */
-.vc-bars { display: none; align-items: center; gap: 3px; height: 19px; color: var(--red); }
-.vc-bars i { width: 3px; height: 17px; border-radius: 2px; background: currentColor; animation: vc-bar 0.9s ease-in-out infinite; }
-.vc-bars i:nth-child(2) { animation-duration: 0.7s; animation-delay: -0.45s; }
-.vc-bars i:nth-child(3) { animation-duration: 1.04s; animation-delay: -0.75s; }
-.voice-sheet[data-state="listening"] .vc-mic .icon { display: none; }
-.voice-sheet[data-state="listening"] .vc-bars { display: inline-flex; }
-@keyframes vc-bar { 0%, 100% { transform: scaleY(0.22); } 50% { transform: scaleY(1); } }
+/* 按住说话时盖住全屏的一层。位置由 app.js 的 showTalk 量好：--x 左、--w 宽、--b 离屏幕底、--arc 弧形多高。
+   手指一直按在原来的按钮上，这层不接触摸。 */
+.vt {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  background: rgba(0, 0, 0, 0.66);
+  color: #fff;
+  pointer-events: none;
+  -webkit-user-select: none; user-select: none;
+  animation: fade 0.14s ease;
+}
+.vt-stage { position: absolute; left: var(--x); width: var(--w); bottom: var(--b); }
+.vt-stage > * { position: absolute; }
+.vt-arc { left: 0; right: 0; bottom: 0; height: var(--arc); overflow: hidden; }
+.vt.wide .vt-arc { border-radius: 0 0 34px 34px; }
+.vt-arc::before {
+  content: '';
+  position: absolute;
+  top: 0; left: -90%;
+  width: 280%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(#a2a2a6, #cfcfd3 140px);
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.28);
+  transition: opacity 0.16s ease;
+}
+.vt-cancel { left: 50%; bottom: calc(var(--arc) - 2px); width: min(100%, 390px); translate: -50% 0; overflow: visible; }
+.vt-cancel path { fill: none; stroke: rgba(255, 255, 255, 0.2); stroke-width: 58; stroke-linecap: round; transition: stroke 0.16s ease, stroke-width 0.16s ease; }
+.vt-cancel text { fill: #fff; font-size: 17px; font-weight: 500; text-anchor: middle; transition: fill 0.16s ease; }
+.vt-cap { left: 0; right: 0; bottom: calc(var(--arc) + 104px); text-align: center; font-size: 15px; color: rgba(255, 255, 255, 0.7); }
+.vt-bubble {
+  left: 50%;
+  bottom: calc(var(--arc) + 148px);
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 168px;
+  height: 78px;
+  padding: 0 22px;
+  border-radius: 20px;
+  background: var(--green);
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, scale 0.2s var(--ease);
+}
+.vt-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%; bottom: -5px;
+  width: 14px; height: 14px;
+  margin-left: -7px;
+  border-radius: 3px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+.vt-bars { display: flex; align-items: center; gap: 3px; height: 34px; }
+.vt-bars i { width: 2.5px; height: 100%; border-radius: 2px; background: #fff; transform: scaleY(0.16); transition: transform 0.09s linear; }
+.vt-text:not(:empty) { position: relative; z-index: 1; }
+.vt-bubble:has(.vt-text:not(:empty)) .vt-bars { display: none; }
+/* 手指在取消区 */
+.vt.cancel .vt-bubble { background: #fa5151; scale: 0.86; }
+.vt.cancel .vt-arc::before { opacity: 0.22; }
+.vt.cancel .vt-cancel path { stroke: #fff; stroke-width: 66; }
+.vt.cancel .vt-cancel text { fill: #1c1c1e; }
+/* 松手后闪一句提示 */
+.vt.note { background: none; animation: none; }
+.vt.note :is(.vt-arc, .vt-cancel, .vt-cap), .vt.note .vt-bubble::after { display: none; }
+.vt.note .vt-bubble { background: rgba(40, 40, 42, 0.92); height: 54px; }
 
 /* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句、压矮输入框，给对话腾地方 */
 #voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
 /* 快捷句原地淡出：不占位置，挪到输入框变矮之前它在的地方 */
 #voiceSheet.kb-open .vc-quick { position: absolute; left: 0; right: 0; bottom: 100%; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.12s ease, visibility 0.12s; }
 #voiceSheet.kb-open .vc-compose textarea { min-height: 48px; }
+#voiceSheet.kb-open .vc-hint:empty { display: none; }
 
 /* 常用的几句：一排小胶囊，放不下就横着滑。键盘开着的时候收起来 */
 .vc-quick {
@@ -1722,11 +1812,11 @@ body:has(.sheet-overlay:not(.hidden)) :is(.voice-fab img, .pig-sprite .pig-inner
 }
 @media (prefers-color-scheme: dark) {
   .vc-msg.pig .vc-bubble, .vc-compose-bg i { background: #2c2c2e; }
+  .vc-hold { background: #3a3a3c; }
 }
 /* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
 @media (prefers-reduced-motion: reduce) {
-  .voice-fab img, .vc-pig img, .vc-dots i, .vc-bars i { animation: none !important; }
-  .vc-bars i { transform: scaleY(0.7); }
+  .voice-fab img, .vc-pig img, .vc-dots i { animation: none !important; }
 }
 
 /* ---------- 宽屏 ---------- */

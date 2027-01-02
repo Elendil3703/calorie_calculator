@@ -2443,25 +2443,28 @@
 
   // ---------- 语音记录 ----------
   // 底部的菠萝小猪按钮打开 #voiceSheet，是一个聊天界面：对话（#vc_log）在上面一人一句往下排，
-  // 输入框和发送按钮固定在最底下。你打字，或者点「语音」录一段。
+  // 输入区固定在最底下，和微信一样：左边切换键盘 / 语音，语音模式下中间是「按住 说话」，右边选图片。
   // 录音交给 transcribe 边缘函数（OpenAI gpt-transcribe）转成字。不用浏览器自带的语音识别：
   // iOS 27 的 Safari 第二次起就听不到声音（WebKit 321436）。
   // 转出来的字（或者直接打的字）整句交给 pig-agent 边缘函数（Opus 5.6），连同今天的记录、冰箱和最近几天的数据。
   // 也可以附图片（饭的照片、营养成分表、订单截图），小猪看图估热量；只发图不说话也行。
   // 小猪回「说什么 + 打算做哪些操作」：记吃的、改 / 删今天的记录、冰箱的增删改；只是问问题或要分析时没有操作。
   // 只是记吃的就直接写库，给一个撤销按钮；有改、删、动冰箱的先列出来，点了确定才写。前端不按字面去猜这句话是什么意思，全听小猪的。
-  // 浏览器不能录音、或者 transcribe 没部署 / 没配 key 时，不显示语音按钮，只打字（键盘上的听写照样能用）。
+  // 浏览器不能录音、或者 transcribe 没部署 / 没配 key 时，不显示切换按钮，只打字（键盘上的听写照样能用）。
   const canRecord = !!(window.AudioWorkletNode && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const VOICE_READY_KEY = 'calorie_calc_voice_ready'; // 上次问到的「语音能不能用」，下次打开不用等
+  const VOICE_MODE_KEY = 'calorie_calc_voice_mode'; // 上次用的是 'voice' 还是 'text'，下次打开接着用
   const VOICE_MAX_SECONDS = 60;
-  // rec：正在录的那一段 { stream, ctx, chunks, samples, t0 }。tick：录音计时器。
+  const VOICE_MIN_SECONDS = 0.5; // 比这还短的当成误触
+  // rec：正在录的那一段 { stream, ctx, chunks, samples, peak, downAt, t0 }。downAt 是按下的时刻，t0 是麦克风接好的时刻。tick：录音计时器。
+  // micOk：这次打开网页以来麦克风成功打开过。
   // seq：每开始一轮识别 / 估算就加一，回来的结果对不上号就丢掉（中途关了弹层、又重说了一遍）。
   // openSeq：每开 / 关一次弹层加一，晚到的开场白对不上号就不用。
   // plan：小猪打算做、等用户点确定的那条消息（null = 没有），接着说别的就作废。
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）。
   // chatKey：对话属于哪个账号、哪天、哪一餐。关了重开还在；换了餐再问候一句，换了天或账号就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  const voice = { state: 'idle', rec: null, seq: 0, plan: null, tick: 0, closing: null, chatKey: '', openSeq: 0, dialog: [], images: [] };
+  const voice = { state: 'idle', rec: null, micOk: false, seq: 0, plan: null, tick: 0, closing: null, chatKey: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2554,9 +2557,9 @@
   function setVoiceState(state) {
     voice.state = state;
     vcSheet().dataset.state = state;
-    $('#vcMicBtn').disabled = state === 'thinking';
+    $('#vcHoldBtn').disabled = state === 'thinking';
     $('#vcPhotoBtn').disabled = state === 'thinking';
-    $('#vc_mic_label').textContent = state === 'listening' ? '取消' : '语音';
+    if (state !== 'listening') hideTalk();
     syncVoiceCompose();
   }
   function setVoiceHint(text) {
@@ -2603,10 +2606,11 @@
     const sheet = vcSheet();
     const dock = $('#voiceSheet .vc-dock');
     const compose = $('#voiceSheet .vc-compose');
+    const bar = $('#vc_bar'); // 语音模式下没有输入框，按底下那排量
     const box = () => {
       const h = sheet.offsetHeight;
       const edge = dock.offsetTop - h; // 从面板底边往上量
-      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + compose.offsetTop };
+      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + (compose.offsetHeight ? compose : bar).offsetTop };
     };
     const at = stopChatGlide();
     const b0 = box();
@@ -2793,13 +2797,54 @@
       fillMsg(row, text, btn);
     } });
   }
-  // 底部的大按钮：平时是「发送」，没东西可发时是灰的；录音时变成「说完了」。
+  // 没东西可发时，发送按钮是灰的。
   function syncVoiceCompose() {
-    const btn = $('#vcSendBtn');
-    const listening = voice.state === 'listening';
+    const thinking = voice.state === 'thinking';
     const hasContent = $('#vc_text').value.trim() !== '' || voice.images.length > 0;
-    btn.textContent = listening ? '说完了' : '发送';
-    btn.disabled = voice.state === 'thinking' || (!listening && !hasContent);
+    $('#vcSendBtn').disabled = thinking || !hasContent;
+    $('#vcSendPicsBtn').disabled = thinking;
+  }
+  // ---- 键盘 / 语音切换 ----
+  const inVoiceMode = () => vcSheet().dataset.input === 'voice';
+  // 按「能不能用语音」和「上次用的哪种」摆好输入区。弹层开着时带动画。then：摆好后紧接着做的事，并进同一次动画。
+  function applyVoiceMode(then) {
+    const ready = voiceReady();
+    const on = ready && localStorage.getItem(VOICE_MODE_KEY) === 'voice';
+    const btn = $('#vcModeBtn');
+    btn.classList.toggle('hidden', !ready);
+    if (on === inVoiceMode()) return;
+    const change = () => {
+      vcSheet().dataset.input = on ? 'voice' : 'text';
+      btn.querySelector('use').setAttribute('href', on ? '#i-keyboard' : '#i-voice');
+      btn.setAttribute('aria-label', on ? '切换到键盘' : '切换到语音');
+      if (!on) fitVoiceText(true);
+      if (then) then();
+    };
+    if ($('#voiceSheet').classList.contains('hidden')) change();
+    else scrollChat({ toEnd: true, glide: on ? CHAT_GLIDE : KB_GLIDE, change });
+  }
+  function toggleVoiceMode() {
+    if (voice.state === 'listening') return;
+    const toVoice = !inVoiceMode();
+    localStorage.setItem(VOICE_MODE_KEY, toVoice ? 'voice' : 'text');
+    const input = $('#vc_text');
+    if (toVoice) { input.blur(); applyVoiceMode(); primeMic(); }
+    // 切回键盘就直接能打字，和微信一样。
+    else applyVoiceMode(() => input.focus({ preventScroll: true }));
+  }
+  // 还没给过麦克风权限时，切到语音的这一下就先问，免得第一次按住说话时弹出来打断。
+  async function primeMic() {
+    if (voice.micOk) return;
+    try {
+      const p = await navigator.permissions.query({ name: 'microphone' });
+      if (p.state !== 'prompt') return;
+    } catch (_) {}
+    if (voice.state === 'listening') return; // 已经按住在说了，那边会问
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(t => t.stop());
+      voice.micOk = true;
+    } catch (_) {} // 不给权限的话，按住说话时再告诉他怎么办
   }
   // ---- 小猪的图片 ----
   // 手机拍的照片动辄几 MB，发之前缩到长边 1568 以内的 JPEG：传得快，模型看得也一样清楚。
@@ -2839,6 +2884,7 @@
   }
   function renderVoiceThumbs() {
     const wrap = $('#vc_thumbs');
+    vcSheet().classList.toggle('has-pics', voice.images.length > 0);
     wrap.innerHTML = '';
     voice.images.forEach((img, idx) => {
       const thumb = document.createElement('div');
@@ -2919,14 +2965,14 @@
   function voiceIdleHint() {
     return voiceReady() ? '' : '也可以用键盘上的听写';
   }
-  // 问一下 transcribe 能不能用，能用才露出语音按钮。网络不通就沿用上次的结果。
+  // 问一下 transcribe 能不能用，能用才露出语音的切换按钮。网络不通就沿用上次的结果。
   async function checkVoiceReady() {
     if (!canRecord) return;
     const { data, error } = await sb.functions.invoke('transcribe', { body: { ping: true } });
     if (error && !error.context?.status) return;
     const ready = !error && !!data && data.ready === true;
     localStorage.setItem(VOICE_READY_KEY, ready ? '1' : '0');
-    $('#vcMicBtn').classList.toggle('hidden', !ready);
+    applyVoiceMode();
     if (voice.state === 'idle' && !voice.images.length) setVoiceHint(voiceIdleHint());
   }
   function resetVoice() {
@@ -2963,7 +3009,7 @@
     else if (voice.state === 'idle' && !voice.dialog.length) $('#vc_log').replaceChildren();
     const greet = voice.state === 'idle' && (!$('#vc_log').childElementCount || voice.chatKey !== chatKey);
     voice.chatKey = chatKey;
-    $('#vcMicBtn').classList.toggle('hidden', !voiceReady());
+    applyVoiceMode();
     setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
     fitVoiceText(false);
@@ -3046,78 +3092,199 @@
     NotFoundError: '没找到麦克风，可以直接打字。',
     NotReadableError: '麦克风正被别的应用占着，关掉它再试，或者直接打字。',
   };
+  // ---- 按住说话 ----
+  // 和微信一样：按住开始录，松手发送；手指滑到上面的「取消」再松手就不要了，滑回来还能接着发。
+  // pointer：按着的那根手指（键盘按住空格时是 'key'），null = 没按。cancel：手指现在在取消区。
+  const talk = { pointer: null, cancel: false, arcTop: 0, levels: [], bars: [], flash: 0 };
+  const TALK_BARS = 27;
+  function talkCaption() {
+    const rec = voice.rec;
+    $('#vcTalk .vt-cap').textContent = talk.cancel ? '松手 取消' : rec && rec.samples ? '松手 发送' : '正在打开麦克风…';
+  }
+  function setTalkCancel(on) {
+    if (talk.cancel === on) return;
+    talk.cancel = on;
+    $('#vcTalk').classList.toggle('cancel', on);
+    talkCaption();
+  }
+  function showTalk() {
+    clearTimeout(talk.flash);
+    const layer = $('#vcTalk');
+    if (!talk.bars.length) {
+      for (let i = 0; i < TALK_BARS; i++) talk.bars.push($('#vcTalk .vt-bars').appendChild(el('i')));
+    }
+    // 手机上弧形铺满屏幕底部；宽屏上面板在中间，就和面板对齐。弧形的顶比按钮高一点，滑出去就是取消。
+    const sheet = vcSheet().getBoundingClientRect();
+    const wide = window.innerWidth >= 700;
+    const box = wide ? sheet : { left: 0, width: window.innerWidth, bottom: window.innerHeight };
+    talk.arcTop = $('#vcHoldBtn').getBoundingClientRect().top - 28;
+    layer.classList.toggle('wide', wide);
+    layer.style.setProperty('--x', box.left + 'px');
+    layer.style.setProperty('--w', box.width + 'px');
+    layer.style.setProperty('--b', window.innerHeight - box.bottom + 'px');
+    layer.style.setProperty('--arc', box.bottom - talk.arcTop + 'px');
+    talk.cancel = false;
+    talk.levels = [];
+    layer.classList.remove('cancel', 'note', 'hidden');
+    $('#vcTalk .vt-text').textContent = '';
+    drawTalkBars();
+    talkCaption();
+  }
+  function hideTalk() {
+    clearTimeout(talk.flash);
+    talk.pointer = null;
+    $('#vcTalk').classList.add('hidden');
+  }
+  // 松手之后闪一句话（说话时间太短），自己消失。
+  function flashTalk(text) {
+    const layer = $('#vcTalk');
+    layer.classList.remove('cancel', 'hidden');
+    layer.classList.add('note');
+    $('#vcTalk .vt-text').textContent = text;
+    talk.flash = setTimeout(hideTalk, 1000);
+  }
+  // 音柱跟着声音大小动，最新的在中间，往两边散开。
+  function drawTalkBars() {
+    const mid = (TALK_BARS - 1) / 2;
+    talk.bars.forEach((b, i) => {
+      const v = talk.levels[Math.abs(i - mid)] || 0;
+      b.style.transform = `scaleY(${Math.max(0.16, Math.min(1, Math.sqrt(v) * 2)).toFixed(3)})`;
+    });
+  }
+  function startHold(pointer) {
+    if (voice.state !== 'idle') return;
+    talk.pointer = pointer;
+    showTalk();
+    startVoiceListening();
+  }
+  function endHold() {
+    talk.pointer = null;
+    if (voice.state !== 'listening') return;
+    if (talk.cancel) cancelVoiceListening();
+    else endVoiceListening();
+  }
+  function setupHoldToTalk() {
+    const btn = $('#vcHoldBtn');
+    // 手指松开的消息偶尔会丢（系统弹窗盖上来）：又有新的第一根手指按下，说明之前那根早就不在了。
+    document.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary && voice.state === 'listening') cancelVoiceListening();
+    }, true);
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+      startHold(e.pointerId);
+    });
+    btn.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== talk.pointer) return;
+      // 进出的线错开一点，手指停在边上时不来回跳。
+      setTalkCancel(e.clientY < talk.arcTop - (talk.cancel ? 0 : 10));
+    });
+    // pointercancel：被来电、系统手势打断，和松手一样处理，录到的不白费。
+    for (const type of ['pointerup', 'pointercancel']) {
+      btn.addEventListener(type, (e) => { if (e.pointerId === talk.pointer) endHold(); });
+    }
+    document.addEventListener('visibilitychange', () => { if (document.hidden) endHold(); });
+    // 长按别弹菜单、别选中旁边的字（iPhone 上要拦 touchstart 才管用）。
+    btn.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    // 电脑上也可以按住空格或回车。
+    const isKey = (e) => e.key === ' ' || e.key === 'Enter';
+    btn.addEventListener('keydown', (e) => {
+      if (!isKey(e)) return;
+      e.preventDefault();
+      if (!e.repeat) startHold('key');
+    });
+    btn.addEventListener('keyup', (e) => {
+      if (!isKey(e)) return;
+      e.preventDefault();
+      if (talk.pointer === 'key') endHold();
+    });
+    btn.addEventListener('blur', () => { if (talk.pointer === 'key') endHold(); });
+  }
   async function startVoiceListening() {
     if (voice.state === 'thinking') return;
     stopVoiceRec();
-    const seq = ++voice.seq;
-    const rec = { stream: null, ctx: null, chunks: [], samples: 0, peak: 0, t0: 0 };
+    voice.seq++;
+    const rec = { stream: null, ctx: null, chunks: [], samples: 0, peak: 0, downAt: Date.now(), t0: 0 };
     voice.rec = rec;
-    $('#vc_text').blur();
     setVoiceState('listening');
-    setVoiceHint('正在打开麦克风…');
     try {
-      rec.ctx = new AudioContext(); // 要在点击的当下建，Safari 才让它跑起来
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      // 等授权的时候取消了、或者弹层关了：刚拿到的麦克风马上放掉。
-      if (voice.rec !== rec) { stream.getTracks().forEach(t => t.stop()); return; }
-      rec.stream = stream;
+      rec.ctx = new AudioContext();
+      // 录音模块和麦克风一起准备，按下去到真正开始录能快一点。
       const url = URL.createObjectURL(new Blob([VOICE_WORKLET], { type: 'text/javascript' }));
-      try { await rec.ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      const loaded = rec.ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+      loaded.catch(() => {}); // 错误在下面 await 时处理
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 麦克风还没开手就松了、或者弹层关了：刚拿到的麦克风马上放掉。
+      if (voice.rec !== rec) { stream.getTracks().forEach(t => t.stop()); voice.micOk = true; return; }
+      rec.stream = stream;
+      // 头一次等了很久，多半是在问权限：手早就去点「允许」了，别当成还按着。
+      const asked = !voice.micOk && Date.now() - rec.downAt > 1000;
+      voice.micOk = true;
+      if (asked) { cancelVoiceListening(); flashTalk('麦克风好了，再按住说一次'); return; }
+      await loaded;
       if (voice.rec !== rec) return;
       const node = new AudioWorkletNode(rec.ctx, 'pig-recorder', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+      let level = 0, n = 0;
       node.port.onmessage = (e) => {
+        if (voice.rec !== rec) return;
         rec.chunks.push(e.data);
         rec.samples += e.data.length;
-        for (const v of e.data) if (Math.abs(v) > rec.peak) rec.peak = Math.abs(v);
+        if (rec.chunks.length === 1) talkCaption();
+        let sum = 0;
+        for (const v of e.data) { sum += v * v; if (Math.abs(v) > rec.peak) rec.peak = Math.abs(v); }
+        level = Math.max(level, Math.sqrt(sum / e.data.length));
+        if (++n % 3) return; // 大约每 60 毫秒动一下
+        talk.levels.unshift(level);
+        talk.levels.length = Math.min(talk.levels.length, TALK_BARS);
+        level = 0;
+        drawTalkBars();
       };
       rec.ctx.createMediaStreamSource(stream).connect(node);
       // 被来电之类打断：把已经录到的拿去转。
-      stream.getAudioTracks()[0].onended = () => { if (voice.rec === rec) finishVoiceRec(rec); };
-      await rec.ctx.resume();
-      if (voice.rec !== rec) return;
+      stream.getAudioTracks()[0].onended = () => { if (voice.rec === rec) endHold(); };
+      // 按下不算「点击」，Safari 要等麦克风开着才让它跑，所以放在最后。
+      rec.ctx.resume().catch(() => {});
     } catch (e) {
       if (voice.rec !== rec) return;
       stopVoiceRec();
       setVoiceState('idle');
-      setVoiceHint(voiceIdleHint());
       pigNotice(VOICE_MIC_ERRORS[e.name] || ('麦克风打不开：' + (e.message || e)));
       return;
     }
     rec.t0 = Date.now();
-    const tick = () => {
-      const s = Math.floor((Date.now() - rec.t0) / 1000);
-      $('#vc_hint').textContent = `在听 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-      if (s >= VOICE_MAX_SECONDS) endVoiceListening();
-    };
-    tick();
-    voice.tick = setInterval(tick, 250);
+    voice.tick = setInterval(() => {
+      const left = Math.ceil(VOICE_MAX_SECONDS - (Date.now() - rec.t0) / 1000);
+      if (left <= 0) { endHold(); return; }
+      if (left <= 10) $('#vcTalk .vt-text').textContent = `还可以说 ${left} 秒`;
+    }, 250);
   }
-  // 说完了：停下录音，接着转文字。麦克风还没打开就当取消。
+  // 松手：停下录音，接着转文字。
   function endVoiceListening() {
     const rec = voice.rec;
-    if (!rec || !rec.t0) { cancelVoiceListening(); return; }
-    finishVoiceRec(rec);
+    if (rec && rec.t0) { finishVoiceRec(rec); return; }
+    const quick = !rec || Date.now() - rec.downAt < 1000;
+    cancelVoiceListening();
+    flashTalk(quick ? '说话时间太短' : '麦克风还没准备好，再按一次');
   }
   function cancelVoiceListening() {
     voice.seq++;
     stopVoiceRec();
     setVoiceState('idle');
-    setVoiceHint(voiceIdleHint());
   }
   function finishVoiceRec(rec) {
     const rate = rec.ctx.sampleRate;
     stopVoiceRec();
     setVoiceState('idle');
-    setVoiceHint(voiceIdleHint());
-    // 点开说了半天却一点声音都没收到：是麦克风没给声音，不是没说清楚。
+    // 按住说了半天却一点声音都没收到：是麦克风没给声音，不是没说清楚。
     if (Date.now() - rec.t0 > 1500 && rec.peak === 0) {
-      pigNotice('麦克风没有声音传过来。再点一次「语音」试试，还不行就刷新网页。');
+      pigNotice('麦克风没有声音传过来。再按住说一次试试，还不行就刷新网页。');
       return;
     }
-    if (rec.samples < rate * 0.4) { pigNotice('没听清，再说一次？'); return; }
+    if (rec.samples < rate * VOICE_MIN_SECONDS) { flashTalk('说话时间太短'); return; }
     transcribeAndSend(encodeWav(rec.chunks, rec.samples, rate));
   }
-  // 录音转成字，当成你说的那句发给小猪。框里打了一半的字接在前面。
+  // 录音转成字，当成你说的那句发给小猪。键盘那边打了一半的字不动，和微信一样。
   async function transcribeAndSend(wav) {
     const seq = ++voice.seq;
     const row = addMsg('me');
@@ -3134,17 +3301,11 @@
     setVoiceHint(voiceIdleHint());
     if (err) { pigNotice(err.message || String(err), () => transcribeAndSend(wav)); return; }
     if (!text.replace(/[。.！!？?，,\s]/g, '')) { pigNotice('没听清，再说一次？'); return; }
-    const typed = $('#vc_text').value.trim();
-    sendToPig(typed ? `${typed} ${text}` : text);
+    sendToPig(text, true);
   }
   async function requestTranscript(form) {
     const data = await invokeVoiceFn('transcribe', form, '语音转文字失败');
     return data && typeof data.text === 'string' ? data.text.trim() : '';
-  }
-  function handleVoiceMic() {
-    if (voice.state === 'thinking') return;
-    if (voice.state === 'listening') cancelVoiceListening();
-    else startVoiceListening();
   }
   // ---- 小猪（pig-agent）----
   // 发给小猪的数据。记录和冰箱各编一套短编号（e1、f1…），小猪回操作时用编号指哪一条；
@@ -3427,8 +3588,8 @@
   function hopPig(row) {
     row.querySelector('.vc-pig').classList.add('hop');
   }
-  // 把框里的字和图当成一句话发出去。
-  function sendToPig(text) {
+  // 把这句话和选好的图一起发出去。keepDraft：输入框里打了一半的字留着（发语音时）。
+  function sendToPig(text, keepDraft) {
     if (voice.state === 'thinking') return;
     text = String(text || '').trim().slice(0, 300);
     const images = voice.images.map(i => i.dataUrl);
@@ -3444,7 +3605,7 @@
       fillMsg(addMsg('me'), pics, text);
       voice.images = [];
       renderVoiceThumbs();
-      setVoiceText('');
+      if (!keepDraft) setVoiceText('');
       askPig(text, images);
     } });
   }
@@ -3805,10 +3966,15 @@
     // 语音记录
     $('#voiceOpenBtn').addEventListener('click', openVoice);
     $('#voiceCloseBtn').addEventListener('click', closeVoice);
+    // 按下和松开都在空白处才算点空白：从按钮上按住、滑到外面松手的不算。
+    let downOn = null;
+    $('#voiceSheet').addEventListener('pointerdown', (e) => { downOn = e.target; });
     $('#voiceSheet').addEventListener('click', (e) => {
-      if (e.target === $('#voiceSheet')) closeVoice();
+      if (e.target === $('#voiceSheet') && downOn === e.target) closeVoice();
     });
-    $('#vcMicBtn').addEventListener('click', handleVoiceMic);
+    $('#vcModeBtn').addEventListener('click', toggleVoiceMode);
+    $('#vcSendPicsBtn').addEventListener('click', () => sendToPig('', true));
+    setupHoldToTalk();
     const submitVoiceText = () => sendToPig($('#vc_text').value);
     // 常用的几句：点一下等于替用户说了这句话。
     $$('#vc_quick .vc-chip').forEach(b => {
@@ -3817,10 +3983,7 @@
         sendToPig(b.dataset.q);
       });
     });
-    $('#vcSendBtn').addEventListener('click', () => {
-      if (voice.state === 'listening') endVoiceListening();
-      else submitVoiceText();
-    });
+    $('#vcSendBtn').addEventListener('click', submitVoiceText);
     setupVoiceKeyboard();
     $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
     $('#vc_image_file').addEventListener('change', (e) => {
@@ -3835,7 +3998,6 @@
     $('#vc_text').addEventListener('input', () => {
       syncVoiceCompose();
       fitVoiceText(false);
-      if (voice.state === 'listening') cancelVoiceListening(); // 改用打字了
     });
     $$('#fridgeModeSeg .seg').forEach(b => {
       b.addEventListener('click', () => setFridgeMode(b.dataset.fmode));
