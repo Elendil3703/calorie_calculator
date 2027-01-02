@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20270102c" />
+  <link rel="stylesheet" href="style.css?v=20270102d" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -514,7 +514,7 @@
       <!-- 要发给小猪的图片（饭的照片、营养成分表、订单截图），最多 4 张 -->
       <div class="ai-thumbs vc-thumbs vc-dock-moves" id="vc_thumbs"></div>
       <input type="file" id="vc_image_file" accept="image/*" multiple hidden />
-      <!-- 打字时才有的大输入框。切到语音（data-input="voice"）就收起来 -->
+      <!-- 打字时才有的大输入框。切到语音（data-input="voice"）就沉到底下那排后面、淡掉 -->
       <div class="vc-compose">
         <div class="vc-bg vc-compose-bg" aria-hidden="true"><i class="vc-dock-moves"></i></div>
         <textarea class="vc-dock-moves" id="vc_text" rows="1" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
@@ -525,19 +525,24 @@
       <!-- 最底下一排，和微信一样：左边切换键盘 / 语音，中间是「发送」或「按住 说话」，右边选图片。
            语音配好了（transcribe 边缘函数能用）才有左边那颗，见 app.js 的 checkVoiceReady -->
       <div class="vc-bar" id="vc_bar">
-        <button type="button" class="vc-round hidden" id="vcModeBtn" aria-label="切换到语音"><svg class="icon"><use href="#i-voice"/></svg></button>
-        <button type="button" class="primary-btn vc-send" id="vcSendBtn" disabled>发送</button>
-        <button type="button" class="vc-hold" id="vcHoldBtn">按住 说话</button>
+        <!-- 两个图标、中间两颗按钮都叠在一起，切换时交叉淡变 -->
+        <button type="button" class="vc-round hidden" id="vcModeBtn" aria-label="切换到语音"><svg class="icon vc-to-voice"><use href="#i-voice"/></svg><svg class="icon vc-to-text"><use href="#i-keyboard"/></svg></button>
+        <div class="vc-mid">
+          <div class="vc-face-text"><button type="button" class="primary-btn vc-send" id="vcSendBtn" disabled>发送</button></div>
+          <div class="vc-face-voice"><button type="button" class="vc-hold" id="vcHoldBtn">按住 说话</button></div>
+        </div>
         <button type="button" class="vc-round" id="vcPhotoBtn" aria-label="选图片"><svg class="icon"><use href="#i-photo"/></svg></button>
       </div>
       </div>
     </div>
     <!-- 按住说话时盖在最上面的一层：松手发送，手指滑到上面松开就取消。app.js 的 showTalk / hideTalk -->
-    <div class="vt hidden" id="vcTalk" aria-hidden="true">
+    <div class="vt" id="vcTalk" aria-hidden="true">
+      <div class="vt-dim"></div>
       <div class="vt-stage">
-        <div class="vt-bubble"><div class="vt-bars"></div><span class="vt-text"></span></div>
+        <div class="vt-bubble"><i class="vt-skin"></i><i class="vt-skin no"></i><canvas class="vt-wave"></canvas><span class="vt-text"></span></div>
         <p class="vt-cap"></p>
         <svg class="vt-cancel" viewBox="0 0 390 80"><path d="M80 45.35A588 588 0 0 1 310 45.35"/><text x="195" y="42">取消</text></svg>
+        <svg class="vt-cancel lit" viewBox="0 0 390 80"><path d="M80 45.35A588 588 0 0 1 310 45.35"/><text x="195" y="42">取消</text></svg>
         <div class="vt-arc"></div>
       </div>
     </div>
@@ -583,7 +588,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270102c"></script>
-  <script src="pig.js?v=20261218a" defer></script>
+  <script src="app.js?v=20270102d"></script>
+  <script src="pig.js?v=20270102a" defer></script>
 </body>
 </html>
