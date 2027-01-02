@@ -1515,23 +1515,49 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   flex-direction: column;
   max-height: min(780px, calc(100% - 40px - var(--safe-t)));
   padding-bottom: 14px;
-  overflow: hidden;
+  position: relative; /* .vc-bg 相对它定位 */
+  overflow: visible;
+  isolation: isolate;
+  background: none;
+  box-shadow: none;
 }
 .voice-sheet > * { flex: none; }
+/* 面板的底：外框只管把底下两个圆角裁出来，往上多留一屏；里面那块才是看得见的底，
+   比面板长出一屏，上下滑的时候底边不会露馅。 */
+.vc-bg {
+  position: absolute;
+  z-index: -1;
+  inset: -100vh 0 0;
+  overflow: hidden;
+  border-radius: 34px;
+  pointer-events: none;
+}
+.vc-bg i {
+  position: absolute;
+  inset: 100vh 0 -100vh;
+  border-radius: 34px;
+  background: var(--sheet-bg);
+  box-shadow: 0 -2px 30px rgba(0, 0, 0, 0.18);
+}
+/* 输入区盖在对话上面：面板长高时，还没滑到位的对话从它底下出来 */
+.vc-dock { position: relative; z-index: 1; background: var(--sheet-bg); }
 .voice-sheet .sheet-head { margin-bottom: 6px; }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
-.voice-sheet .vc-log {
-  position: relative; /* scrollChat 用 offsetTop */
-  flex: 0 1 auto;
+.vc-scroll {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0 -16px;
+  outline: none;
+}
+.voice-sheet .vc-scroll { flex: 0 1 auto; }
+.vc-clip { overflow: hidden; } /* 对话滑动时不撑大、也不缩小可滚动的范围 */
+.vc-log {
+  position: relative; /* scrollChat 用 offsetTop */
   padding: 6px 16px 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  outline: none;
 }
 .vc-msg { flex: none; display: flex; align-items: flex-start; gap: 8px; animation: vc-msg-in 0.36s var(--ease) both; }
 @keyframes vc-msg-in { from { opacity: 0; transform: translateY(12px); } }
@@ -1668,9 +1694,12 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-items .lead { width: 26px; height: 26px; border-radius: 8px; font-size: 15px; }
 .vc-items .name { flex: 1; min-width: 0; }
 .vc-msg.undone .ai-result { opacity: 0.45; }
-.vc-foot { align-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 40px; }
+.vc-foot { align-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 44px; }
 .vc-status { flex: 1; padding-left: 4px; font-size: 14px; color: var(--label-2); }
 .vc-foot .primary-btn { flex: 1; width: auto; height: 44px; }
+
+/* 弹层开着时，后面那些小猪先别晃：玻璃按钮的模糊要跟着每帧重算，会拖慢弹层里的动画 */
+body:has(.sheet-overlay:not(.hidden)) :is(.voice-fab img, .pig-sprite .pig-inner) { animation-play-state: paused; }
 
 /* 收起：整层淡出，卡片滑下去。目前只有语音弹层用（closeVoice 加 .closing）。 */
 .sheet-overlay.closing { pointer-events: none; animation: overlay-out 0.3s ease forwards; }
