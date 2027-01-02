@@ -2656,7 +2656,7 @@
     // 对话框变矮时（键盘弹出来），滑的这段时间先让上半往输入区底下多伸一截，不然中间会空出一块。
     // 最多伸到面板底边，还差的一点由输入区的底色补上，这样不用裁。
     const dockH = dock.offsetHeight;
-    const tuck = Math.min(dockH, Math.max(0, Math.ceil(from.edge - from.top)));
+    const tuck = Math.min(dockH - 6, Math.max(0, Math.ceil(from.edge - from.top)));
     from.edge = Math.min(from.edge, from.top + tuck);
     const anims = [];
     const play = (node, prop, v0, v1) => anims.push(node.animate({ [prop]: [v0, v1] }, glide));
@@ -2673,7 +2673,7 @@
     sheet.classList.add('gliding');
     sheet.classList.toggle('tucked', tuck > 0);
     // 一下子长高很多（来了条长回答）：上半会从输入区底下穿出去，这时才裁。
-    sheet.classList.toggle('clipped', from.top > dockH);
+    sheet.classList.toggle('clipped', from.top > dockH - 34);
     const g = { from, anims };
     chatGlide = g;
     anims[0].onfinish = () => { if (chatGlide === g) endChatGlide(); };

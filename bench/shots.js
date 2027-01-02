@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
   await Promise.all(process.argv.slice(2).map(async name => {
     const c = await b.newContext({ viewport: { width: 393, height: 800 }, isMobile: true, hasTouch: true, colorScheme: 'light', permissions: ['microphone'] });
     const p = await c.newPage(); p.on('pageerror', e => console.log(name, 'ERR', e.message));
-    await p.addInitScript(() => { localStorage.setItem('calorie_calc_voice_ready', '1'); localStorage.setItem('calorie_calc_voice_mode', 'text'); localStorage.setItem('calorie_calc_kb_h', JSON.stringify({ [innerWidth]: 300 })); });
+    await p.addInitScript(() => { localStorage.setItem('calorie_calc_voice_ready', '1'); localStorage.setItem('calorie_calc_voice_mode', 'text'); localStorage.setItem('calorie_calc_kb_h', JSON.stringify({ 393: 300, 1100: 0 })); });
     await p.goto(`http://localhost:8123/${name}/index.html`); await p.waitForFunction(() => !document.querySelector('#voiceOpenBtn').disabled); await p.waitForTimeout(3200);
     const shot = n => p.screenshot({ path: `/tmp/shots/${name}-${n}.png` });
     // 停在动画的第 ms 毫秒截图

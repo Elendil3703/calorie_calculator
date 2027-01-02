@@ -1541,7 +1541,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-panel > * { flex: none; }
 /* 滑动途中（见 scrollChat）：上半往输入区底下多伸一截；面板一下子长高很多时才裁底边 */
 .voice-sheet.clipped { clip-path: inset(-100vh 0 0 round 0 0 34px 34px); }
-.voice-sheet.tucked .vc-panel { margin-bottom: calc(-1 * var(--tuck, 0px)); }
+.voice-sheet.tucked .vc-panel { --r: min(34px, var(--tuck, 0px)); margin-bottom: calc(-1 * var(--tuck, 0px)); border-radius: 34px 34px var(--r) var(--r); }
 .voice-sheet.tucked .vc-clip { padding-bottom: var(--tuck, 0px); }
 .voice-sheet.gliding textarea { caret-color: transparent; } /* 光标是系统画的，不跟着滑 */
 /* 输入区盖在上半之上：面板长高时，还没滑到位的对话从它底下出来 */
@@ -1673,7 +1673,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 #vcModeBtn.hidden { display: none; }
 #vcModeBtn .icon { grid-area: 1 / 1; transition: opacity 0.18s ease, transform 0.2s ease; }
 .voice-sheet:not([data-input="voice"]) .vc-to-voice,
-.voice-sheet[data-input="voice"] .vc-to-text { animation: vc-icon-in 0.36s both; }
+.voice-sheet[data-input="voice"] .vc-to-text { animation: vc-icon-in 0.36s; }
 .voice-sheet:not([data-input="voice"]) .vc-to-text,
 .voice-sheet[data-input="voice"] .vc-to-voice { opacity: 0; transform: scale(0.4); }
 /* 「发送」和「按住 说话」叠在同一格 */
