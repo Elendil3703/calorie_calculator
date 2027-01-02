@@ -2570,46 +2570,64 @@
     return n;
   }
   // 滚到最新那条消息的开头（后面放得下就到底），小猪答得长时从头往下读。滚动和面板长高都带动画。
-  // change：要改的内容。先量好旧位置再改，才能从旧位置滑过去。
-  // toEnd：键盘弹起来时用，直接看最后几行。instant：不要动画，刚打开面板时用。
-  const CHAT_GLIDE_MS = 480;
+  // change：要改的内容。先量好旧位置再改，才能从旧位置滑过去。change 里再调 scrollChat 会并进同一次动画。
+  // toEnd：键盘弹起来时用，直接看最后几行。instant：不要动画，刚打开面板时用。keep：只动内容，不挪位置。
+  //
+  // 动画的做法：高度和滚动位置一步到位，再用 transform 把画面摆回旧样子、滑到新样子。
+  // 这样每一帧都不用重新排版，由合成线程画；逐帧改 height / scrollTop 在 iPhone 上会一顿一顿的。
+  // 三个位移（px，都滑到 0）：sheet 整张面板（宽屏居中时底边会动）、top 面板顶边（底、标题、对话框）、rows 对话内容。
+  const CHAT_GLIDE = { duration: 420, easing: 'cubic-bezier(.32, .72, 0, 1)' };
   let chatGlide = null;
+  let chatBatching = false;
+  // 停掉正在滑的，返回它停在哪，下一次从那里接着滑。
   function stopChatGlide() {
-    if (!chatGlide) return;
-    cancelAnimationFrame(chatGlide.raf);
+    const at = { sheet: 0, top: 0, rows: 0 };
+    if (!chatGlide) return at;
+    const { from, anims } = chatGlide;
+    const p = anims[0].effect.getComputedTiming().progress; // 已经算上缓动
+    const left = p == null ? 0 : 1 - p;
+    for (const k in at) at[k] = from[k] * left;
+    anims.forEach(a => a.cancel());
     chatGlide = null;
-    vcSheet().style.height = '';
+    return at;
   }
-  function scrollChat({ change, toEnd, instant } = {}) {
-    const log = $('#vc_log');
+  function scrollChat({ change, toEnd, instant, keep } = {}) {
+    if (chatBatching) { if (change) change(); return; }
+    const scroller = $('#vc_scroll');
     const sheet = vcSheet();
-    const h0 = sheet.offsetHeight;
-    const s0 = log.scrollTop;
-    stopChatGlide();
-    if (change) change();
-    const h1 = sheet.offsetHeight;
-    const last = log.lastElementChild;
-    const bottom = Math.max(0, log.scrollHeight - log.clientHeight);
-    const s1 = last && !toEnd ? Math.min(bottom, Math.max(0, last.offsetTop - 8)) : bottom;
-    const grow = h1 > h0 + 1;
-    const still = instant || !h0 || !h1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (still || (!grow && Math.abs(s1 - s0) < 2)) { log.scrollTop = s1; return; }
-    const g = { raf: 0, scroll: true };
-    chatGlide = g;
-    const t0 = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, Math.max(0, (now - t0) / CHAT_GLIDE_MS));
-      if (t === 1) {
-        stopChatGlide();
-        if (g.scroll) log.scrollTop = s1;
-        return;
-      }
-      const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2;
-      if (grow) sheet.style.height = (h0 + (h1 - h0) * k) + 'px';
-      if (g.scroll) log.scrollTop = s0 + (s1 - s0) * k;
-      g.raf = requestAnimationFrame(step);
+    const box = () => ({ top: sheet.offsetTop, bottom: sheet.offsetTop + sheet.offsetHeight, h: sheet.offsetHeight });
+    const b0 = box();
+    const s0 = scroller.scrollTop;
+    if (change) {
+      chatBatching = true;
+      try { change(); } finally { chatBatching = false; }
+    }
+    const at = stopChatGlide();
+    const b1 = box();
+    const last = $('#vc_log').lastElementChild;
+    const bottom = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const s1 = keep ? Math.min(bottom, s0)
+      : last && !toEnd ? Math.min(bottom, Math.max(0, last.offsetTop - 8)) : bottom;
+    scroller.scrollTop = s1;
+    if (instant || !b0.h || !b1.h || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const from = { sheet: b0.bottom + at.sheet - b1.bottom };
+    from.top = b0.top + at.sheet + at.top - b1.top - from.sheet;
+    // 离得很远时只滑最后一屏多一点，不然一路飞过去，中间的内容也来不及画。
+    const far = scroller.clientHeight * 1.2;
+    from.rows = Math.max(-far, Math.min(far, s1 - s0 + at.rows));
+    const anims = [];
+    const slide = (node, y) => {
+      if (Math.abs(y) < 0.5) return;
+      // 用 translate 而不是 transform：面板自己滑上来的动画占着 transform，两个要能叠加。
+      anims.push(node.animate({ translate: [`0 ${y}px`, '0 0'] }, CHAT_GLIDE));
     };
-    step(t0);
+    slide(sheet, from.sheet);
+    sheet.querySelectorAll('.vc-moves').forEach(n => slide(n, from.top));
+    slide($('#vc_log'), from.rows);
+    if (!anims.length) return;
+    const g = { from, anims };
+    chatGlide = g;
+    anims[0].onfinish = () => { if (chatGlide === g) chatGlide = null; };
   }
   // 加一条消息。who: 'me' / 'pig'。一开始只有跳动的小点，用 fillMsg 填内容。
   function addMsg(who) {
@@ -2650,10 +2668,7 @@
   }
   // 小猪的提示（没听清、出错了），不算对话内容。连着来几条只留最后一条。retry：给一个「重试」按钮。
   function pigNotice(text, retry) {
-    const prev = $('#vc_log').lastElementChild;
-    if (prev && prev.classList.contains('notice')) prev.remove();
-    const row = addMsg('pig');
-    row.classList.add('notice');
+    let row = null;
     let btn = null;
     if (retry) {
       btn = el('button', 'tinted-btn', '重试');
@@ -2664,7 +2679,13 @@
         retry();
       });
     }
-    fillMsg(row, text, btn);
+    scrollChat({ change: () => {
+      const prev = $('#vc_log').lastElementChild;
+      if (prev && prev.classList.contains('notice')) prev.remove();
+      row = addMsg('pig');
+      row.classList.add('notice');
+      fillMsg(row, text, btn);
+    } });
   }
   // 底部的大按钮：平时是「发送」，没东西可发时是灰的；录音时变成「说完了」。
   function syncVoiceCompose() {
@@ -3242,7 +3263,7 @@
     }
     return foot;
   }
-  const setFoot = (row, foot) => { row.querySelector('.vc-foot').replaceWith(foot); };
+  const setFoot = (row, foot) => scrollChat({ keep: true, change: () => row.querySelector('.vc-foot').replaceWith(foot) });
   const lockFoot = (row, on) => row.querySelectorAll('.vc-foot button').forEach(b => { b.disabled = on; });
 
   // 等确认的清单：点了确定才执行；接着说别的就作废。
@@ -3305,17 +3326,20 @@
     text = String(text || '').trim().slice(0, 300);
     const images = voice.images.map(i => i.dataUrl);
     if (!text && !images.length) return;
-    dropVoicePlan();
     let pics = null;
     if (images.length) {
       pics = el('div', 'vc-pics');
       images.forEach(src => { const im = el('img'); im.src = src; im.alt = '发给小猪的图片'; pics.appendChild(im); });
     }
-    fillMsg(addMsg('me'), pics, text);
-    voice.images = [];
-    renderVoiceThumbs();
-    setVoiceText('');
-    askPig(text, images);
+    // 我的话、清空输入框、小猪的小点一起出来，只滑一次；分开滑会互相打断。
+    scrollChat({ change: () => {
+      dropVoicePlan();
+      fillMsg(addMsg('me'), pics, text);
+      voice.images = [];
+      renderVoiceThumbs();
+      setVoiceText('');
+      askPig(text, images);
+    } });
   }
   async function askPig(text, images) {
     const seq = ++voice.seq;
@@ -3330,9 +3354,11 @@
       r = await requestPigAgent(body);
     } catch (e) {
       if (seq !== voice.seq) return;
-      row.remove();
-      finish();
-      pigNotice(e.message || String(e), () => askPig(text, images));
+      scrollChat({ change: () => {
+        row.remove();
+        finish();
+        pigNotice(e.message || String(e), () => askPig(text, images));
+      } });
       return;
     }
     // 等的时候换了天或换了账号：这句话不算数了，绝不能记到别人名下。
@@ -3705,10 +3731,6 @@
       vv.addEventListener('resize', liftVoiceSheet);
       vv.addEventListener('scroll', liftVoiceSheet);
     }
-    // 手指一碰对话就不再自动滚，听用户的。
-    ['pointerdown', 'touchstart', 'wheel'].forEach(t => {
-      $('#vc_log').addEventListener(t, () => { if (chatGlide) chatGlide.scroll = false; }, { passive: true });
-    });
     $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
     $('#vc_image_file').addEventListener('change', (e) => {
       addVoiceImageFiles(e.target.files);

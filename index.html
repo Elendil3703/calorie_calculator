@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20270101g" />
+  <link rel="stylesheet" href="style.css?v=20270102a" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -493,13 +493,15 @@
        记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。记吃的直接记下、可以撤销；改、删、动冰箱的先列出来，点了确定才执行。 -->
   <div id="voiceSheet" class="overlay sheet-overlay hidden">
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
-      <div class="sheet-grabber" aria-hidden="true"></div>
-      <div class="sheet-head">
+      <!-- 面板的底单独一层，带 vc-moves 的在面板变高变矮时一起滑，见 app.js 的 scrollChat -->
+      <div class="vc-bg" aria-hidden="true"><i class="vc-moves"></i></div>
+      <div class="sheet-grabber vc-moves" aria-hidden="true"></div>
+      <div class="sheet-head vc-moves">
         <h2 id="voiceTitle">菠萝小猪</h2>
         <button class="close-btn" id="voiceCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-xmark"/></svg></button>
       </div>
       <!-- 对话：小猪在左、你在右，由 app.js 的 addMsg / fillMsg 往里加 -->
-      <div class="vc-log" id="vc_log" role="log" aria-live="polite" tabindex="-1"></div>
+      <div class="vc-scroll vc-moves" id="vc_scroll" tabindex="-1"><div class="vc-clip"><div class="vc-log" id="vc_log" role="log" aria-live="polite"></div></div></div>
       <div class="vc-dock">
       <!-- 常用的几句，点一下就替你问 -->
       <div class="vc-quick" id="vc_quick">
@@ -569,7 +571,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270101g"></script>
+  <script src="app.js?v=20270102a"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>
