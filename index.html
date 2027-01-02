@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20270102h" />
+  <link rel="stylesheet" href="style.css?v=20270102i" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -492,36 +492,39 @@
 
   <!-- 菠萝小猪，聊天界面：说一句、打一句或者发张图，小猪（pig-agent 边缘函数，Opus 5.6）决定怎么办：
        记吃的、改 / 删今天的记录、管冰箱，或者回答问题和做分析。记吃的直接记下、可以撤销；改、删、动冰箱的先列出来，点了确定才执行。 -->
-  <div id="voiceSheet" class="overlay sheet-overlay hidden">
+  <div id="voiceSheet" class="overlay sheet-overlay hidden" inert>
+    <div class="vc-dim" aria-hidden="true"></div>
     <div class="sheet voice-sheet" data-state="idle" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
-      <!-- 面板的底单独一层，带 vc-moves 的在面板变高变矮时一起滑，见 app.js 的 scrollChat -->
-      <div class="vc-bg" aria-hidden="true"><i class="vc-moves"></i></div>
-      <div class="sheet-grabber vc-moves" aria-hidden="true"></div>
-      <div class="sheet-head vc-moves">
+      <!-- 面板里只有四层会动：上半 .vc-panel（标题和对话）、对话 .vc-log、输入区的底 .vc-dock-bg、输入区 .vc-upper；最底下一排不动。见 app.js 的 scrollChat -->
+      <div class="vc-panel">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-head">
         <h2 id="voiceTitle">菠萝小猪</h2>
         <button class="close-btn" id="voiceCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-xmark"/></svg></button>
       </div>
       <!-- 对话：小猪在左、你在右，由 app.js 的 addMsg / fillMsg 往里加 -->
-      <div class="vc-scroll vc-moves" id="vc_scroll" tabindex="-1"><div class="vc-clip"><div class="vc-log" id="vc_log" role="log" aria-live="polite"></div></div></div>
+      <div class="vc-scroll" id="vc_scroll" tabindex="-1"><div class="vc-clip"><div class="vc-log" id="vc_log" role="log" aria-live="polite"></div></div></div>
+      </div>
       <div class="vc-dock">
-      <div class="vc-bg vc-dock-bg" aria-hidden="true"><i></i></div>
+      <div class="vc-dock-bg" aria-hidden="true"></div>
+      <div class="vc-upper">
       <!-- 常用的几句，点一下就替你问 -->
-      <div class="vc-quick vc-dock-moves" id="vc_quick">
+      <div class="vc-quick" id="vc_quick">
         <button type="button" class="vc-chip" data-q="分析一下我今天吃得怎么样">今天吃得怎么样</button>
         <button type="button" class="vc-chip" data-q="最近一周吃得怎么样，什么吃多了什么吃少了">最近一周</button>
         <button type="button" class="vc-chip" data-q="冰箱里有什么">冰箱里有什么</button>
       </div>
       <!-- 要发给小猪的图片（饭的照片、营养成分表、订单截图），最多 4 张 -->
-      <div class="ai-thumbs vc-thumbs vc-dock-moves" id="vc_thumbs"></div>
+      <div class="ai-thumbs vc-thumbs" id="vc_thumbs"></div>
       <input type="file" id="vc_image_file" accept="image/*" multiple hidden />
       <!-- 打字时才有的大输入框。切到语音（data-input="voice"）就沉到底下那排后面、淡掉 -->
       <div class="vc-compose">
-        <div class="vc-bg vc-compose-bg" aria-hidden="true"><i class="vc-dock-moves"></i></div>
-        <textarea class="vc-dock-moves" id="vc_text" rows="1" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
+        <textarea id="vc_text" rows="1" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
         <p class="vc-hint" id="vc_hint"></p>
       </div>
       <!-- 语音模式下加了图片才出现：不说话，只把图发出去 -->
       <button type="button" class="tinted-btn vc-pics-only" id="vcSendPicsBtn">不说话，只发图片</button>
+      </div>
       <!-- 最底下一排，和微信一样：左边切换键盘 / 语音，中间是「发送」或「按住 说话」，右边选图片。
            语音配好了（transcribe 边缘函数能用）才有左边那颗，见 app.js 的 checkVoiceReady -->
       <div class="vc-bar" id="vc_bar">
@@ -589,7 +592,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270102h"></script>
-  <script src="pig.js?v=20270102a" defer></script>
+  <script src="app.js?v=20270102i"></script>
+  <script src="pig.js?v=20270102i" defer></script>
 </body>
 </html>
