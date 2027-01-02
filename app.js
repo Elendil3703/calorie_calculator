@@ -2464,7 +2464,7 @@
   // dialog：这次打开弹层以来说过的话，带给小猪当上下文（「把它改成 200」里的「它」）。
   // chatKey：对话属于哪个账号、哪天、哪一餐。关了重开还在；换了餐再问候一句，换了天或账号就清空。
   // images：这一句要附的图片（[{ dataUrl }]），小猪回了话就清掉；出错时留着，方便重试。
-  const voice = { state: 'idle', rec: null, micOk: false, seq: 0, plan: null, tick: 0, closing: null, chatKey: '', openSeq: 0, dialog: [], images: [] };
+  const voice = { state: 'idle', rec: null, micOk: false, seq: 0, plan: null, tick: 0, closing: null, chatKey: '', greetSig: '', openSeq: 0, dialog: [], images: [] };
 
   // ---- 小猪的开场白 ----
   // 按钟点猜是哪一餐。key 也用来判断「换了一餐，开场白该重新要了」。
@@ -2529,6 +2529,7 @@
         const text = !error && data && typeof data.greeting === 'string' ? data.greeting.trim().slice(0, 60) : '';
         if (!text) { voiceGreet.failed = sig; return ''; }
         voiceGreet.sig = sig; voiceGreet.text = text; voiceGreet.failed = '';
+        primeVoiceGreeting();
         return text;
       } catch (_) {
         voiceGreet.failed = sig;
@@ -2636,7 +2637,7 @@
     const s1 = keep ? Math.min(bottom, s0)
       : last && !toEnd ? Math.min(bottom, Math.max(0, last.offsetTop - 8)) : bottom;
     scroller.scrollTop = s1;
-    if (instant || !b0.h || !b1.h || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (instant || $('#voiceSheet').classList.contains('hidden') || !b0.h || !b1.h || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const from = { sheet: b0.bottom + at.sheet - b1.bottom };
     from.top = b0.top + at.sheet + at.top - b1.top - from.sheet;
     from.edge = b0.edge + at.edge - b1.edge;
@@ -3038,18 +3039,37 @@
       if (rec.ctx && rec.ctx.state !== 'closed') rec.ctx.close().catch(() => {});
     };
   }
+  function voiceChatKeys(ctx) {
+    const dayKey = [session.user.id, currentDate || todayStr()].join('|');
+    return { dayKey, chatKey: dayKey + '|' + voiceMealSlot(ctx.hour).key };
+  }
+  // 对话里是不是只有 sig 对应的那句开场白
+  const greetingShown = sig => voice.greetSig === sig && $('#vc_log').childElementCount === 1;
+  // 开场白一拿到就先摆进（还没打开的）面板里排好，点小猪时直接滑上来。聊过了、正开着就不动。
+  function primeVoiceGreeting() {
+    if (!session || voice.state !== 'idle' || voice.dialog.length || !$('#voiceSheet').classList.contains('hidden')) return;
+    const ctx = voiceGreetContext();
+    const sig = voiceGreetSig(ctx);
+    if (sig !== voiceGreet.sig || greetingShown(sig)) return;
+    const { dayKey, chatKey } = voiceChatKeys(ctx);
+    if (!voice.chatKey.startsWith(dayKey + '|')) resetVoice();
+    voice.chatKey = chatKey;
+    $('#vc_log').replaceChildren();
+    fillMsg(addMsg('pig'), voiceGreet.text);
+    voice.greetSig = sig;
+  }
   function openVoice() {
     if (!requireSession()) return;
     const overlay = $('#voiceSheet');
+    if (!overlay.classList.contains('hidden') && !voice.closing) return;
     if (voice.closing) { clearTimeout(voice.closing); voice.closing = null; overlay.classList.remove('closing'); overlay.classList.add('hidden'); }
     const ctx = voiceGreetContext();
     const sig = voiceGreetSig(ctx);
     const openSeq = ++voice.openSeq;
-    const dayKey = [session.user.id, currentDate || todayStr()].join('|');
-    const chatKey = dayKey + '|' + voiceMealSlot(ctx.hour).key;
+    const { dayKey, chatKey } = voiceChatKeys(ctx);
     if (!voice.chatKey.startsWith(dayKey + '|')) resetVoice();
-    // 还没聊过（只有上次的开场白）就重新问候，不留着旧的那句。
-    else if (voice.state === 'idle' && !voice.dialog.length) $('#vc_log').replaceChildren();
+    // 还没聊过（只有上次的开场白）就重新问候，不留着旧的那句。摆着的正好是这一句就不用动。
+    else if (voice.state === 'idle' && !voice.dialog.length && !greetingShown(sig)) $('#vc_log').replaceChildren();
     const greet = voice.state === 'idle' && (!$('#vc_log').childElementCount || voice.chatKey !== chatKey);
     voice.chatKey = chatKey;
     applyVoiceMode();
@@ -3059,13 +3079,13 @@
     document.body.classList.add('pig-open');
     fitVoiceText(false);
     scrollChat({ instant: true });
-    checkVoiceReady();
+    setTimeout(checkVoiceReady, 600); // 等面板滑完再去问，别占着它起步的那几帧
     if (!greet) return;
     // 开场白：缓存里有 Claude 写好的就直接用；没有就等它，先只有跳动的小点。
     // 接口失败、或者等了 VOICE_GREET_WAIT_MS 还没回来，才用本地拼的那句。
     const row = addMsg('pig');
     const ready = voiceGreet.sig === sig && voiceGreet.text;
-    if (ready) fillMsg(row, voiceGreet.text);
+    if (ready) { fillMsg(row, voiceGreet.text); voice.greetSig = sig; }
     scrollChat({ instant: true }); // 面板自己正在滑上来，里面就别再动了
     if (ready) return;
     let settled = false;
@@ -4039,7 +4059,12 @@
       p.el.paste.addEventListener('click', () => handleAiPasteImageBtn(p));
     }
     // 语音记录
-    $('#voiceOpenBtn').addEventListener('click', openVoice);
+    // 手指一碰到就弹，和标签栏一样，不等抬起来（等抬手要白等约 0.1 秒）。抬手时拦掉 click，
+    // 不然会点到已经滑到手指底下的按钮。鼠标、键盘和旁白还是走 click。
+    const fab = $('#voiceOpenBtn');
+    fab.addEventListener('touchstart', (e) => { if (!fab.disabled && e.touches.length === 1) openVoice(); }, { passive: true });
+    fab.addEventListener('touchend', (e) => { if (!fab.disabled && e.cancelable) e.preventDefault(); });
+    fab.addEventListener('click', openVoice);
     $('#voiceCloseBtn').addEventListener('click', closeVoice);
     // 按下和松开都在空白处才算点空白：从按钮上按住、滑到外面松手的不算。
     let downOn = null;
