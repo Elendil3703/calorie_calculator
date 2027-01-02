@@ -2575,34 +2575,46 @@
   //
   // 动画的做法：高度和滚动位置一步到位，再用 transform 把画面摆回旧样子、滑到新样子。
   // 这样每一帧都不用重新排版，由合成线程画；逐帧改 height / scrollTop 在 iPhone 上会一顿一顿的。
-  // 三个位移（px，都滑到 0）：sheet 整张面板（宽屏居中时底边会动）、top 面板顶边（底、标题、对话框）、rows 对话内容。
+  // 五个位移（px，都滑到 0）：sheet 整张面板（键盘顶上来、宽屏居中时底边会动）、top 面板顶边（底、标题、对话框）、
+  // edge 输入区的顶边、dock 输入框的顶边（变高变矮时）、rows 对话内容。top、edge、dock 是在 sheet 之上再加的。
   const CHAT_GLIDE = { duration: 420, easing: 'cubic-bezier(.32, .72, 0, 1)' };
+  const KB_GLIDE = { duration: 400, easing: 'cubic-bezier(.38, .7, .125, 1)' }; // 贴近 iPhone 键盘自己的曲线
   let chatGlide = null;
   let chatBatching = false;
+  function endChatGlide() {
+    chatGlide = null;
+    vcSheet().classList.remove('gliding');
+  }
   // 停掉正在滑的，返回它停在哪，下一次从那里接着滑。
   function stopChatGlide() {
-    const at = { sheet: 0, top: 0, rows: 0 };
+    const at = { sheet: 0, top: 0, edge: 0, dock: 0, rows: 0 };
     if (!chatGlide) return at;
     const { from, anims } = chatGlide;
     const p = anims[0].effect.getComputedTiming().progress; // 已经算上缓动
     const left = p == null ? 0 : 1 - p;
     for (const k in at) at[k] = from[k] * left;
     anims.forEach(a => a.cancel());
-    chatGlide = null;
+    endChatGlide();
     return at;
   }
-  function scrollChat({ change, toEnd, instant, keep } = {}) {
+  function scrollChat({ change, toEnd, instant, keep, glide = CHAT_GLIDE } = {}) {
     if (chatBatching) { if (change) change(); return; }
     const scroller = $('#vc_scroll');
     const sheet = vcSheet();
-    const box = () => ({ top: sheet.offsetTop, bottom: sheet.offsetTop + sheet.offsetHeight, h: sheet.offsetHeight });
+    const dock = $('#voiceSheet .vc-dock');
+    const compose = $('#voiceSheet .vc-compose');
+    const box = () => {
+      const h = sheet.offsetHeight;
+      const edge = dock.offsetTop - h; // 从面板底边往上量
+      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + compose.offsetTop };
+    };
+    const at = stopChatGlide();
     const b0 = box();
     const s0 = scroller.scrollTop;
     if (change) {
       chatBatching = true;
       try { change(); } finally { chatBatching = false; }
     }
-    const at = stopChatGlide();
     const b1 = box();
     const last = $('#vc_log').lastElementChild;
     const bottom = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -2612,22 +2624,116 @@
     if (instant || !b0.h || !b1.h || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const from = { sheet: b0.bottom + at.sheet - b1.bottom };
     from.top = b0.top + at.sheet + at.top - b1.top - from.sheet;
+    from.edge = b0.edge + at.edge - b1.edge;
+    from.dock = b0.dock + at.dock - b1.dock;
     // 离得很远时只滑最后一屏多一点，不然一路飞过去，中间的内容也来不及画。
-    const far = scroller.clientHeight * 1.2;
+    const far = window.innerHeight;
     from.rows = Math.max(-far, Math.min(far, s1 - s0 + at.rows));
     const anims = [];
     const slide = (node, y) => {
       if (Math.abs(y) < 0.5) return;
       // 用 translate 而不是 transform：面板自己滑上来的动画占着 transform，两个要能叠加。
-      anims.push(node.animate({ translate: [`0 ${y}px`, '0 0'] }, CHAT_GLIDE));
+      anims.push(node.animate({ translate: [`0 ${y}px`, '0 0'] }, glide));
     };
     slide(sheet, from.sheet);
     sheet.querySelectorAll('.vc-moves').forEach(n => slide(n, from.top));
+    slide($('#voiceSheet .vc-dock-bg i'), from.edge);
+    sheet.querySelectorAll('.vc-dock-moves').forEach(n => slide(n, from.dock));
     slide($('#vc_log'), from.rows);
     if (!anims.length) return;
+    // 对话框变矮时（键盘弹出来），滑的这段时间先让它往输入区底下多伸一截，不然中间会空出一块。
+    sheet.style.setProperty('--tuck', Math.max(0, Math.ceil(from.edge - from.top)) + 'px');
+    sheet.classList.add('gliding');
     const g = { from, anims };
     chatGlide = g;
-    anims[0].onfinish = () => { if (chatGlide === g) chatGlide = null; };
+    anims[0].onfinish = () => { if (chatGlide === g) endChatGlide(); };
+  }
+  // ---- 键盘 ----
+  // iPhone 的键盘盖在页面上面，不会把页面顶短：把弹层抬到键盘上方，底下的发送按钮才看得见。
+  // Safari 常常等键盘动画放完了才告诉网页键盘多高（WebKit 265578），等它再抬就慢半拍。
+  // 所以点输入框的那一下就按上次的键盘高度先抬，和键盘一起上去；等 Safari 报了准数再对齐。收起时同理。
+  const KB_KEY = 'calorie_calc_kb_h';
+  function setupVoiceKeyboard() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const input = $('#vc_text');
+    const overlay = $('#voiceSheet');
+    const isOpen = () => !overlay.classList.contains('hidden') && !voice.closing;
+    const isIPhone = /iPhone/.test(navigator.userAgent);
+    let kb = 0;
+    let waiting = null; // 先抬 / 先放之后，等 Safari 报数的定时器
+    const measure = () => {
+      const covered = window.innerHeight - vv.offsetTop - vv.height;
+      return vv.scale < 1.05 && covered > 80 ? Math.round(covered) : 0;
+    };
+    // 横竖屏各记各的。没见过键盘的 iPhone 先按屏幕高度估一个。
+    const guess = () => {
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(KB_KEY)) || {}; } catch (_) {}
+      const h = saved[window.innerWidth];
+      if (h != null) return h;
+      return isIPhone && window.innerHeight > window.innerWidth ? Math.round(screen.height * 0.4) : 0;
+    };
+    const remember = (h) => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(KB_KEY)) || {};
+        if (saved[window.innerWidth] === h) return;
+        saved[window.innerWidth] = h;
+        localStorage.setItem(KB_KEY, JSON.stringify(saved));
+      } catch (_) {}
+    };
+    const lift = (h) => {
+      if (h === kb) return; // 键盘没变，只是页面在动：别打断正在看的位置
+      kb = h;
+      scrollChat({
+        toEnd: h > 0,
+        glide: KB_GLIDE,
+        change: () => {
+          overlay.style.setProperty('--kb', h + 'px');
+          overlay.classList.toggle('kb-open', h > 0);
+        },
+      });
+    };
+    const settle = () => {
+      clearTimeout(waiting);
+      waiting = null;
+      const h = measure();
+      // 点了输入框却没有键盘（接了实体键盘）：记下来，下次就不先抬了。
+      if (document.activeElement === input && isOpen()) remember(h);
+      lift(h);
+    };
+    const expect = (h) => {
+      if (waiting) clearTimeout(waiting);
+      waiting = setTimeout(settle, 1200);
+      lift(h);
+    };
+    const onViewport = () => {
+      // 动画途中报的还是旧状态（或者半截的高度），先不理；方向对了才算数。
+      if (waiting && (measure() > 0) !== (kb > 0)) return;
+      settle();
+    };
+    const onFocus = () => { if (isOpen() && !kb) { const h = guess(); if (h) expect(h); } };
+    vv.addEventListener('resize', onViewport);
+    vv.addEventListener('scroll', onViewport);
+    input.addEventListener('focus', onFocus);
+    input.addEventListener('blur', () => {
+      // 失焦可能马上又聚焦回来，等一帧再看
+      requestAnimationFrame(() => { if (kb && document.activeElement !== input) expect(0); });
+    });
+    // 手指点输入框：自己来聚焦，不让 Safari 把整页往上推，那会和面板上滑打架。
+    // 已经聚焦（在挪光标）、长按（粘贴）、滑动的都不管。
+    let tap = null;
+    input.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      tap = e.touches.length === 1 && document.activeElement !== input ? { x: t.clientX, y: t.clientY, at: e.timeStamp } : null;
+    }, { passive: true });
+    input.addEventListener('touchend', (e) => {
+      const t = e.changedTouches[0];
+      if (!tap || e.timeStamp - tap.at > 350 || Math.hypot(t.clientX - tap.x, t.clientY - tap.y) > 10) return;
+      e.preventDefault();
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
   }
   // 加一条消息。who: 'me' / 'pig'。一开始只有跳动的小点，用 fillMsg 填内容。
   function addMsg(who) {
@@ -2888,6 +2994,7 @@
     voice.openSeq++;
     // 已经发出去的让它做完，重开还能看到回答；正在录的就不要了。
     if (voice.state === 'listening') cancelVoiceListening();
+    $('#vc_text').blur(); // 键盘和面板一起下去
     overlay.classList.add('closing');
     voice.closing = setTimeout(() => {
       voice.closing = null;
@@ -3714,23 +3821,7 @@
       if (voice.state === 'listening') endVoiceListening();
       else submitVoiceText();
     });
-    // iPhone 的键盘盖在页面上面，不会把页面顶短：把弹层抬到键盘上方，底下的发送按钮才看得见。
-    if (window.visualViewport) {
-      const vv = window.visualViewport;
-      let lastKb = 0;
-      const liftVoiceSheet = () => {
-        const overlay = $('#voiceSheet');
-        const covered = window.innerHeight - vv.offsetTop - vv.height;
-        const kb = vv.scale < 1.05 && covered > 80 ? Math.round(covered) : 0;
-        if (kb === lastKb) return; // 键盘没变，只是页面在动：别打断正在看的位置
-        lastKb = kb;
-        overlay.style.setProperty('--kb', kb + 'px');
-        overlay.classList.toggle('kb-open', kb > 0);
-        scrollChat({ toEnd: kb > 0 });
-      };
-      vv.addEventListener('resize', liftVoiceSheet);
-      vv.addEventListener('scroll', liftVoiceSheet);
-    }
+    setupVoiceKeyboard();
     $('#vcPhotoBtn').addEventListener('click', handleVoicePhotoBtn);
     $('#vc_image_file').addEventListener('change', (e) => {
       addVoiceImageFiles(e.target.files);

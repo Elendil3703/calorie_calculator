@@ -27,7 +27,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20270102a" />
+  <link rel="stylesheet" href="style.css?v=20270102b" />
   <style>
     /* 启动遮罩。HTML 默认就显示，first-paint 那一刻就盖住所有界面，
        app.js 还没跑起来时也挡住登录按钮，避免和后台会话恢复并发。
@@ -503,18 +503,20 @@
       <!-- 对话：小猪在左、你在右，由 app.js 的 addMsg / fillMsg 往里加 -->
       <div class="vc-scroll vc-moves" id="vc_scroll" tabindex="-1"><div class="vc-clip"><div class="vc-log" id="vc_log" role="log" aria-live="polite"></div></div></div>
       <div class="vc-dock">
+      <div class="vc-bg vc-dock-bg" aria-hidden="true"><i></i></div>
       <!-- 常用的几句，点一下就替你问 -->
-      <div class="vc-quick" id="vc_quick">
+      <div class="vc-quick vc-dock-moves" id="vc_quick">
         <button type="button" class="vc-chip" data-q="分析一下我今天吃得怎么样">今天吃得怎么样</button>
         <button type="button" class="vc-chip" data-q="最近一周吃得怎么样，什么吃多了什么吃少了">最近一周</button>
         <button type="button" class="vc-chip" data-q="冰箱里有什么">冰箱里有什么</button>
       </div>
       <!-- 要发给小猪的图片（饭的照片、营养成分表、订单截图），最多 4 张 -->
-      <div class="ai-thumbs vc-thumbs" id="vc_thumbs"></div>
+      <div class="ai-thumbs vc-thumbs vc-dock-moves" id="vc_thumbs"></div>
       <input type="file" id="vc_image_file" accept="image/*" multiple hidden />
       <!-- 输入框占满整行，下面一排是图片和语音，最底下是大的发送按钮（录音时变成「说完了」） -->
       <div class="vc-compose">
-        <textarea id="vc_text" rows="1" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
+        <div class="vc-bg vc-compose-bg" aria-hidden="true"><i class="vc-dock-moves"></i></div>
+        <textarea class="vc-dock-moves" id="vc_text" rows="1" placeholder="吃了什么，或者想问什么" aria-label="对小猪说" enterkeyhint="send" autocomplete="off"></textarea>
         <div class="vc-tools">
           <button type="button" class="vc-tool" id="vcPhotoBtn"><svg class="icon"><use href="#i-photo"/></svg>图片</button>
           <!-- 语音配好了（transcribe 边缘函数能用）才显示，见 app.js 的 checkVoiceReady -->
@@ -571,7 +573,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <!-- ?v= 用来绕过 GitHub Pages + 浏览器磁盘缓存：GH Pages 不发严格的 Cache-Control，
        第二次打开常常直接读磁盘里的老文件。每次实质改动就把版本号往上推一档。 -->
-  <script src="app.js?v=20270102a"></script>
+  <script src="app.js?v=20270102b"></script>
   <script src="pig.js?v=20261218a" defer></script>
 </body>
 </html>

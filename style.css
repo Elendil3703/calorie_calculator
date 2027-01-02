@@ -1539,8 +1539,14 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   background: var(--sheet-bg);
   box-shadow: 0 -2px 30px rgba(0, 0, 0, 0.18);
 }
+/* 滑动途中（scrollChat 加 .gliding）：只裁底边，伸到输入区底下的对话不从面板下面露出来 */
+.voice-sheet.gliding { clip-path: inset(-100vh 0 0 round 0 0 34px 34px); }
+.voice-sheet.gliding .vc-scroll { margin-bottom: calc(-1 * var(--tuck, 0px)); }
+.voice-sheet.gliding .vc-clip { padding-bottom: var(--tuck, 0px); }
+.voice-sheet.gliding textarea { caret-color: transparent; } /* 光标是系统画的，不跟着滑 */
 /* 输入区盖在对话上面：面板长高时，还没滑到位的对话从它底下出来 */
-.vc-dock { position: relative; z-index: 1; background: var(--sheet-bg); }
+.vc-dock { position: relative; z-index: 1; isolation: isolate; }
+.vc-dock-bg, .vc-dock-bg i { border-radius: 0; box-shadow: none; }
 .voice-sheet .sheet-head { margin-bottom: 6px; }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
 .vc-scroll {
@@ -1602,7 +1608,9 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-pics img { width: 112px; height: 112px; object-fit: cover; border-radius: 16px; display: block; }
 
 /* 大输入框：字占满整行，下面一排小按钮；发送是弹层底下整行宽的大按钮 */
-.vc-compose { padding: 4px 8px 8px; margin-bottom: 12px; border-radius: 25px; background: var(--card); }
+.vc-compose { position: relative; isolation: isolate; padding: 4px 8px 8px; margin-bottom: 12px; }
+.vc-compose-bg, .vc-compose-bg i { border-radius: 25px; }
+.vc-compose-bg i { background: var(--card); box-shadow: none; }
 .vc-compose textarea {
   display: block;
   width: 100%;
@@ -1652,7 +1660,8 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 
 /* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句、压矮输入框，给对话腾地方 */
 #voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
-#voiceSheet.kb-open .vc-quick { display: none; }
+/* 快捷句原地淡出：不占位置，挪到输入框变矮之前它在的地方 */
+#voiceSheet.kb-open .vc-quick { position: absolute; left: 0; right: 0; bottom: 100%; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.12s ease, visibility 0.12s; }
 #voiceSheet.kb-open .vc-compose textarea { min-height: 48px; }
 
 /* 常用的几句：一排小胶囊，放不下就横着滑。键盘开着的时候收起来 */
@@ -1663,6 +1672,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   padding: 0 16px;
   overflow-x: auto;
   scrollbar-width: none;
+  transition: opacity 0.2s ease 0.16s; /* 收键盘时等对话让出位置再淡入，不叠在字上 */
 }
 .vc-quick::-webkit-scrollbar { display: none; }
 .vc-quick::before, .vc-quick::after { content: ''; margin: auto; } /* 放得下时居中，放不下时从左边开始滑 */
@@ -1711,7 +1721,7 @@ body:has(.sheet-overlay:not(.hidden)) :is(.voice-fab img, .pig-sprite .pig-inner
   @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
 }
 @media (prefers-color-scheme: dark) {
-  .vc-msg.pig .vc-bubble, .vc-compose { background: #2c2c2e; }
+  .vc-msg.pig .vc-bubble, .vc-compose-bg i { background: #2c2c2e; }
 }
 /* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
 @media (prefers-reduced-motion: reduce) {
