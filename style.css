@@ -180,7 +180,8 @@ input:focus-visible, select:focus-visible { outline: none; }
   inset: 0 0 -18px;
   z-index: -1;
   opacity: 0;
-  transition: opacity 0.25s;
+  visibility: hidden; /* 光是透明的话，手机照样在背后一直算这块模糊 */
+  transition: opacity 0.25s, visibility 0s 0.25s;
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(180%);
   backdrop-filter: blur(16px) saturate(180%);
@@ -188,7 +189,7 @@ input:focus-visible, select:focus-visible { outline: none; }
   mask-image: linear-gradient(#000 62%, transparent);
   pointer-events: none;
 }
-body.scrolled .topbar::before { opacity: 1; }
+body.scrolled .topbar::before { opacity: 1; visibility: visible; transition-delay: 0s; }
 .topbar-title {
   position: absolute;
   left: 50%;
