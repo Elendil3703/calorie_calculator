@@ -1478,6 +1478,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   align-items: center;
   justify-content: center;
   transition: transform 0.3s var(--spring);
+  touch-action: none; /* 和标签栏一样，一碰就弹，不从这里滚页面 */
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
 /* 按钮上的小猪一直左右摇（和弹层里那只同一个 vc-wiggle），按下时整颗按钮缩一下 */
@@ -1788,6 +1789,11 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   #voiceSheet:not(.closing) .voice-sheet { animation: vc-sheet-up 0.5s; }
   body.pig-open :is(.tabbar, .voice-fab) { visibility: hidden; transition: visibility 0s 0.5s; }
 }
+
+/* 没打开时也排好版、只是看不见：点小猪那一下不用从头排，马上就能滑上来。
+   用 visibility 而不是 display，里面也点不到、聚焦不到。 */
+#voiceSheet.hidden { display: flex !important; visibility: hidden; pointer-events: none; animation: none; }
+#voiceSheet.hidden .voice-sheet, #voiceSheet.hidden :is(.vc-pig img, .vc-dots i) { animation: none; }
 
 /* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句、压矮输入框，给对话腾地方 */
 #voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
