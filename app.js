@@ -2119,11 +2119,13 @@
     if (!el.classList.contains('hidden')) return;
     sheetReturnFocus = document.activeElement;
     el.classList.remove('hidden');
+    document.body.classList.add('sheet-open');
   }
   function closeSheet(sel) {
     const el = $(sel);
     if (el.classList.contains('hidden')) return;
     el.classList.add('hidden');
+    document.body.classList.toggle('sheet-open', !!$('.sheet-overlay:not(.hidden)'));
     if (sheetReturnFocus && sheetReturnFocus.focus) { try { sheetReturnFocus.focus({ preventScroll: true }); } catch (_) {} }
     sheetReturnFocus = null;
   }
@@ -2577,10 +2579,12 @@
   // change：要改的内容。先量好旧位置再改，才能从旧位置滑过去。change 里再调 scrollChat 会并进同一次动画。
   // toEnd：键盘弹起来时用，直接看最后几行。instant：不要动画，刚打开面板时用。keep：只动内容，不挪位置。
   //
-  // 动画的做法：高度和滚动位置一步到位，再用 transform 把画面摆回旧样子、滑到新样子。
-  // 这样每一帧都不用重新排版，由合成线程画；逐帧改 height / scrollTop 在 iPhone 上会一顿一顿的。
-  // 五个位移（px，都滑到 0）：sheet 整张面板（键盘顶上来、宽屏居中时底边会动）、top 面板顶边（底、标题、对话框）、
-  // edge 输入区的顶边、dock 输入框的顶边（变高变矮时）、rows 对话内容。top、edge、dock 是在 sheet 之上再加的。
+  // 动画的做法：高度和滚动位置一步到位，再用 transform 把画面摆回旧样子、滑到新样子，每一帧都不用重新排版。
+  // Safari 27.3 起，每一帧要在 Safari 自己的主线程上把所有在动的层挨个摆一遍，那里同时还在弹键盘、开麦克风，
+  // 所以在动的层越少越好：最多五层，别再往上加。也别加遮罩、阴影、整层淡变，那些要显卡每帧多画一遍。
+  // 五个位移（px，都滑到 0）：sheet 整张面板（键盘顶上来、宽屏居中时底边会动）、top 上半的顶边、
+  // edge 输入区的顶边（底色用 scaleY 拉长缩短，纯色看不出来）、dock 输入框的顶边（变高变矮时）、rows 对话内容。
+  // top、edge、dock 是在 sheet 之上再加的。
   const CHAT_GLIDE = { duration: 420, easing: 'cubic-bezier(.32, .72, 0, 1)' };
   const KB_GLIDE = { duration: 400, easing: 'cubic-bezier(.38, .7, .125, 1)' }; // 贴近 iPhone 键盘自己的曲线
   let chatGlide = null;
@@ -2618,11 +2622,12 @@
     const scroller = $('#vc_scroll');
     const sheet = vcSheet();
     const dock = $('#voiceSheet .vc-dock');
+    const upper = $('#voiceSheet .vc-upper');
     const compose = $('#voiceSheet .vc-compose');
     const box = () => {
       const h = sheet.offsetHeight;
       const edge = dock.offsetTop - h; // 从面板底边往上量
-      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + compose.offsetTop };
+      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + upper.offsetTop + compose.offsetTop };
     };
     const at = stopChatGlide();
     const b0 = box();
@@ -2645,26 +2650,30 @@
     // 离得很远时只滑最后一屏多一点，不然一路飞过去，中间的内容也来不及画。
     const far = window.innerHeight;
     from.rows = Math.max(-far, Math.min(far, s1 - s0 + at.rows));
+    // 输入区往下最多藏到底下那排后面，再多就从面板底边漏出来了。起步那一下本来就快，差这一点看不出来。
+    from.dock = Math.min(from.dock, $('#vc_bar').offsetHeight);
+    from.edge = Math.min(from.edge, from.dock);
+    // 对话框变矮时（键盘弹出来），滑的这段时间先让上半往输入区底下多伸一截，不然中间会空出一块。
+    // 最多伸到面板底边，还差的一点由输入区的底色补上，这样不用裁。
+    const dockH = dock.offsetHeight;
+    const tuck = Math.min(dockH, Math.max(0, Math.ceil(from.edge - from.top)));
+    from.edge = Math.min(from.edge, from.top + tuck);
     const anims = [];
-    const slide = (node, y) => {
-      if (Math.abs(y) < 0.5) return;
-      // 用 translate 而不是 transform：面板自己滑上来的动画占着 transform，两个要能叠加。
-      anims.push(node.animate({ translate: [`0 ${y}px`, '0 0'] }, glide));
-    };
+    const play = (node, prop, v0, v1) => anims.push(node.animate({ [prop]: [v0, v1] }, glide));
+    // 用 translate 而不是 transform：面板自己滑上来的动画占着 transform，两个要能叠加。
+    const slide = (node, y) => { if (Math.abs(y) >= 0.5) play(node, 'translate', `0 ${y}px`, '0 0'); };
     slide(sheet, from.sheet);
-    sheet.querySelectorAll('.vc-moves').forEach(n => slide(n, from.top));
-    slide($('#voiceSheet .vc-dock-bg i'), from.edge);
-    sheet.querySelectorAll('.vc-dock-moves').forEach(n => slide(n, from.dock));
+    slide($('#voiceSheet .vc-panel'), from.top);
+    if (Math.abs(from.edge) >= 0.5) play($('#voiceSheet .vc-dock-bg'), 'scale', `1 ${(b1.edge + from.edge) / b1.edge}`, '1 1');
+    slide(upper, from.dock);
     slide($('#vc_log'), from.rows);
     if (!anims.length) return;
     smooth120(glide.duration);
-    // 对话框变矮时（键盘弹出来），滑的这段时间先让它往输入区底下多伸一截，不然中间会空出一块。
-    // 伸得比输入区还长才裁底边：裁成圆角每帧都要多画一遍，能不裁就不裁。
-    const tuck = Math.max(0, Math.ceil(from.edge - from.top));
     if (tuck) sheet.style.setProperty('--tuck', tuck + 'px');
     sheet.classList.add('gliding');
     sheet.classList.toggle('tucked', tuck > 0);
-    sheet.classList.toggle('clipped', tuck > dock.offsetHeight);
+    // 一下子长高很多（来了条长回答）：上半会从输入区底下穿出去，这时才裁。
+    sheet.classList.toggle('clipped', from.top > dockH);
     const g = { from, anims };
     chatGlide = g;
     anims[0].onfinish = () => { if (chatGlide === g) endChatGlide(); };
@@ -3075,6 +3084,7 @@
     applyVoiceMode();
     setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
+    overlay.inert = false;
     smooth120(520);
     document.body.classList.add('pig-open');
     fitVoiceText(false);
@@ -3107,10 +3117,11 @@
     if (voice.state === 'listening') cancelVoiceListening();
     $('#vc_text').blur(); // 键盘和面板一起下去
     overlay.classList.add('closing');
+    overlay.inert = true;
     smooth120(320);
-    document.body.classList.remove('pig-open');
     voice.closing = setTimeout(() => {
       voice.closing = null;
+      document.body.classList.remove('pig-open');
       overlay.classList.remove('closing');
       closeSheet('#voiceSheet');
     }, 300);

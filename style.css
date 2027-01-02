@@ -31,6 +31,7 @@
 
   --glass: rgba(255, 255, 255, 0.66);
   --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-solid: rgba(250, 250, 252, 0.95);
   --glass-edge: rgba(255, 255, 255, 0.9);
   --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -78,6 +79,7 @@
 
     --glass: rgba(44, 44, 48, 0.58);
     --glass-strong: rgba(50, 50, 54, 0.78);
+    --glass-solid: rgba(40, 40, 44, 0.96);
     --glass-edge: rgba(255, 255, 255, 0.16);
     --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
     --card-shadow: none;
@@ -106,7 +108,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-body:has(.sheet-overlay:not(.hidden)) { overflow: hidden; }
+body.sheet-open { overflow: hidden; } /* openSheet / closeSheet 加减。不用 :has()，它会让每次改 class 都多查一遍 */
 
 button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
@@ -150,7 +152,7 @@ input:focus-visible, select:focus-visible { outline: none; }
 
 /* ---------- Glass material ---------- */
 .glass,
-.tabbar, .voice-fab, .account-btn, .toast, .text-btn, .circle-btn, .login-card {
+.tabbar, .account-btn, .toast, .text-btn, .circle-btn, .login-card {
   background: var(--glass);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   backdrop-filter: blur(24px) saturate(180%);
@@ -1480,13 +1482,15 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   transition: transform 0.3s var(--spring);
   touch-action: none; /* 和标签栏一样，一碰就弹，不从这里滚页面 */
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  /* 看着和旁边的玻璃一样，但不做实时模糊：小猪在上面一直摇，真模糊的话手机每一帧都要重算，没点开也在耗 */
+  background: var(--glass-solid);
+  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 0.5px var(--glass-edge), var(--glass-shadow);
 }
 /* 按钮上的小猪一直左右摇（和弹层里那只同一个 vc-wiggle），按下时整颗按钮缩一下 */
 .voice-fab img {
   height: 46px; width: auto;
   display: block;
   pointer-events: none;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
   transform-origin: 50% 85%;
   animation: vc-wiggle 1.8s ease-in-out infinite;
 }
@@ -1516,38 +1520,34 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   flex-direction: column;
   max-height: min(780px, calc(100% - 40px - var(--safe-t)));
   padding-bottom: 14px;
-  position: relative; /* .vc-bg 相对它定位 */
+  position: relative; /* scrollChat 用 offsetTop */
   overflow: visible;
-  isolation: isolate;
   background: none;
   box-shadow: none;
 }
 .voice-sheet > * { flex: none; }
-/* 面板的底：外框只管把底下两个圆角裁出来，往上多留一屏；里面那块才是看得见的底，
-   比面板长出一屏，上下滑的时候底边不会露馅。 */
-.vc-bg {
-  position: absolute;
-  z-index: -1;
-  inset: -100vh 0 0;
-  overflow: hidden;
-  border-radius: 34px;
-  pointer-events: none;
-}
-.vc-bg i {
-  position: absolute;
-  inset: 100vh 0 -100vh;
-  border-radius: 34px;
+/* 面板分上半和输入区两块，各有各的底色，拼起来是一整张。不用阴影和遮罩：会动的层上有这些，显卡每帧要多画一遍 */
+.vc-panel {
+  position: relative;
+  flex: 0 1 auto !important;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: -8px -16px 0;
+  padding: 8px 16px 0;
+  border-radius: 34px 34px 0 0;
   background: var(--sheet-bg);
-  box-shadow: 0 -2px 30px rgba(0, 0, 0, 0.18);
 }
-/* 滑动途中（见 scrollChat）：对话往输入区底下多伸一截；伸得太长时裁底边，不从面板下面露出来 */
+.vc-panel > * { flex: none; }
+/* 滑动途中（见 scrollChat）：上半往输入区底下多伸一截；面板一下子长高很多时才裁底边 */
 .voice-sheet.clipped { clip-path: inset(-100vh 0 0 round 0 0 34px 34px); }
-.voice-sheet.tucked .vc-scroll { margin-bottom: calc(-1 * var(--tuck, 0px)); }
+.voice-sheet.tucked .vc-panel { margin-bottom: calc(-1 * var(--tuck, 0px)); }
 .voice-sheet.tucked .vc-clip { padding-bottom: var(--tuck, 0px); }
 .voice-sheet.gliding textarea { caret-color: transparent; } /* 光标是系统画的，不跟着滑 */
-/* 输入区盖在对话上面：面板长高时，还没滑到位的对话从它底下出来 */
-.vc-dock { position: relative; z-index: 1; isolation: isolate; }
-.vc-dock-bg, .vc-dock-bg i { border-radius: 0; box-shadow: none; }
+/* 输入区盖在上半之上：面板长高时，还没滑到位的对话从它底下出来 */
+.vc-dock { position: relative; z-index: 1; margin: 0 -16px -14px; padding: 0 16px 14px; }
+.vc-dock-bg { position: absolute; inset: -1px 0 0; border-radius: 0 0 34px 34px; background: var(--sheet-bg); transform-origin: 50% 100%; }
+.vc-upper { position: relative; }
 .voice-sheet .sheet-head { margin-bottom: 6px; }
 .voice-sheet .close-btn { transition-timing-function: var(--ease); }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
@@ -1558,7 +1558,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   margin: 0 -16px;
   outline: none;
 }
-.voice-sheet .vc-scroll { flex: 0 1 auto; }
+.vc-panel > .vc-scroll { flex: 0 1 auto; }
 .vc-clip { overflow: hidden; } /* 对话滑动时不撑大、也不缩小可滚动的范围 */
 .vc-log {
   position: relative; /* scrollChat 用 offsetTop */
@@ -1567,7 +1567,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   flex-direction: column;
   gap: 14px;
 }
-.vc-msg { flex: none; display: flex; align-items: flex-start; gap: 8px; animation: vc-msg-in 0.36s var(--ease) both; }
+.vc-msg { flex: none; display: flex; align-items: flex-start; gap: 8px; animation: vc-msg-in 0.36s var(--ease) backwards; }
 @keyframes vc-msg-in { from { opacity: 0; transform: translateY(12px); } }
 .vc-msg.me { justify-content: flex-end; }
 .vc-body { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; max-width: calc(100% - 52px); }
@@ -1586,7 +1586,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 /* 长回答：每段段首空两个字，段间留空 */
 .vc-long p { margin: 0; text-indent: 2em; }
 .vc-long p + p { margin-top: 10px; }
-.vc-msg:not(.waiting) .vc-body > * { animation: fade 0.35s ease both; }
+.vc-msg:not(.waiting) .vc-body > * { animation: fade 0.35s ease backwards; }
 /* 小猪头像，最新那条的会轻轻晃 */
 .vc-pig { flex: none; width: 44px; }
 .vc-pig img { display: block; width: 100%; height: auto; transform-origin: 50% 85%; }
@@ -1610,19 +1610,18 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-pics img { width: 112px; height: 112px; object-fit: cover; border-radius: 16px; display: block; }
 
 /* 大输入框：字占满整行，只在打字时有 */
-.vc-compose { position: relative; isolation: isolate; padding: 4px 8px 10px; margin-bottom: 12px; transition: opacity 0.22s ease 0.04s; }
+.vc-compose { position: relative; padding: 4px 8px 10px; border-radius: 25px; background: var(--card); margin-bottom: 12px; transition: opacity 0.22s ease 0.04s; }
 /* 语音模式：不占位置，停在底下那排后面。滑动由 scrollChat 做，这里只管淡入淡出 */
 .voice-sheet[data-input="voice"] .vc-compose {
   position: absolute;
   left: 0; right: 0;
   height: 50px; /* 和底下那排一样高：沉下去时正好被它挡住，不从面板底边漏出来 */
+  overflow: hidden;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition: opacity 0.12s ease, visibility 0s 0.12s; 
 }
-.vc-compose-bg, .vc-compose-bg i { border-radius: 25px; }
-.vc-compose-bg i { background: var(--card); box-shadow: none; }
 .vc-compose textarea {
   display: block;
   width: 100%;
@@ -1654,7 +1653,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
 /* 底色一直铺到面板底边，圆角和面板同心 */
-.vc-bar::before { content: ''; position: absolute; z-index: -1; inset: 0 0 -14px; border-radius: 0 0 18px 18px; background: var(--sheet-bg); }
+.vc-bar::before { content: ''; position: absolute; z-index: -1; inset: 0 -16px -14px; border-radius: 0 0 34px 34px; background: var(--sheet-bg); }
 .vc-round {
   flex: none;
   display: flex;
@@ -1783,17 +1782,24 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-hz { position: fixed; left: 0; top: 0; width: 1px; height: 1px; pointer-events: none; will-change: transform; }
 
 /* 会滑的几层先单独成层，点下去就能动，不用临时准备 */
-.voice-sheet, .vc-moves, .vc-dock-moves, .vc-dock-bg i, .vc-log { will-change: transform; }
-/* 面板盖着的玻璃按钮先藏起来（等面板滑上来盖住再藏）：它们的模糊会跟着面板每帧重算 */
+.voice-sheet, .vc-panel, .vc-dock-bg, .vc-upper, .vc-bar, .vc-log { will-change: transform; }
+/* 面板开着时，背后的玻璃先换成不模糊的：面板在上面滑，模糊会跟着每帧重算。收完了再换回来 */
+body.pig-open :is(.tabbar, .account-btn, .circle-btn) { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--glass-solid); }
+body.pig-open .topbar::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg); }
 @media (max-width: 699px) {
   #voiceSheet:not(.closing) .voice-sheet { animation: vc-sheet-up 0.5s; }
-  body.pig-open :is(.tabbar, .voice-fab) { visibility: hidden; transition: visibility 0s 0.5s; }
 }
 
-/* 没打开时也排好版、只是看不见：点小猪那一下不用从头排，马上就能滑上来。
-   用 visibility 而不是 display，里面也点不到、聚焦不到。 */
-#voiceSheet.hidden { display: flex !important; visibility: hidden; pointer-events: none; animation: none; }
-#voiceSheet.hidden .voice-sheet, #voiceSheet.hidden :is(.vc-pig img, .vc-dots i) { animation: none; }
+/* 背后那层暗是单独一层，只有它淡入淡出。整个弹层一起淡的话，显卡每帧要先把整屏画到别处再贴回来 */
+#voiceSheet { background: none; animation: none; }
+.vc-dim { position: absolute; inset: 0; background: var(--dim); pointer-events: none; will-change: opacity; animation: fade 0.25s ease; }
+#voiceSheet.closing .vc-dim { opacity: 0; animation: overlay-out 0.3s ease; }
+
+/* 没打开时面板停在屏幕下面，排好版、也画好了：点小猪那一下只要滑上来。点不到、聚焦不到靠 inert。 */
+#voiceSheet.hidden { display: flex !important; pointer-events: none; }
+#voiceSheet.hidden .vc-dim { opacity: 0; animation: none; }
+#voiceSheet.hidden .voice-sheet { transform: translateY(calc(100% + 60px)); animation: none; }
+#voiceSheet.hidden :is(.vc-pig img, .vc-dots i) { animation: none; }
 
 /* 键盘开着：弹层抬到键盘上面（--kb 由 app.js 量），收起快捷句、压矮输入框，给对话腾地方 */
 #voiceSheet.kb-open { padding-bottom: calc(8px + var(--kb)); }
@@ -1846,8 +1852,8 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-status { flex: 1; padding-left: 4px; font-size: 14px; color: var(--label-2); }
 .vc-foot .primary-btn { flex: 1; width: auto; height: 44px; }
 
-/* 弹层开着时，后面那些小猪先别晃：玻璃按钮的模糊要跟着每帧重算，会拖慢弹层里的动画 */
-body:has(.sheet-overlay:not(.hidden)) :is(.voice-fab img, .pig-sprite .pig-inner) { animation-play-state: paused; }
+/* 弹层开着时，后面那些小猪先别晃 */
+body.sheet-open :is(.voice-fab img, .pig-sprite .pig-inner) { animation-play-state: paused; }
 
 /* 收起：整层淡出，卡片滑下去。目前只有语音弹层用（closeVoice 加 .closing）。 */
 .sheet-overlay.closing { pointer-events: none; animation: overlay-out 0.3s ease forwards; }
@@ -1859,7 +1865,7 @@ body:has(.sheet-overlay:not(.hidden)) :is(.voice-fab img, .pig-sprite .pig-inner
   @keyframes sheet-pop-out { to { opacity: 0; transform: scale(0.95) translateY(8px); } }
 }
 @media (prefers-color-scheme: dark) {
-  .vc-msg.pig .vc-bubble, .vc-compose-bg i { background: #2c2c2e; }
+  .vc-msg.pig .vc-bubble, .vc-compose { background: #2c2c2e; }
   .vc-hold { background: #3a3a3c; }
 }
 /* 减弱动态效果时，循环动画直接停掉（全局那条只是把时长压到接近 0，循环的会闪） */
