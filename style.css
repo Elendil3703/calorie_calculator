@@ -1539,15 +1539,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   background: var(--sheet-bg);
   box-shadow: 0 -2px 30px rgba(0, 0, 0, 0.18);
 }
-/* 滑动途中（scrollChat 加 .gliding）：只裁底边，伸到输入区底下的对话不从面板下面露出来 */
-.voice-sheet.gliding { clip-path: inset(-100vh 0 0 round 0 0 34px 34px); }
-.voice-sheet.gliding .vc-scroll { margin-bottom: calc(-1 * var(--tuck, 0px)); }
-.voice-sheet.gliding .vc-clip { padding-bottom: var(--tuck, 0px); }
+/* 滑动途中（见 scrollChat）：对话往输入区底下多伸一截；伸得太长时裁底边，不从面板下面露出来 */
+.voice-sheet.clipped { clip-path: inset(-100vh 0 0 round 0 0 34px 34px); }
+.voice-sheet.tucked .vc-scroll { margin-bottom: calc(-1 * var(--tuck, 0px)); }
+.voice-sheet.tucked .vc-clip { padding-bottom: var(--tuck, 0px); }
 .voice-sheet.gliding textarea { caret-color: transparent; } /* 光标是系统画的，不跟着滑 */
 /* 输入区盖在对话上面：面板长高时，还没滑到位的对话从它底下出来 */
 .vc-dock { position: relative; z-index: 1; isolation: isolate; }
 .vc-dock-bg, .vc-dock-bg i { border-radius: 0; box-shadow: none; }
 .voice-sheet .sheet-head { margin-bottom: 6px; }
+.voice-sheet .close-btn { transition-timing-function: var(--ease); }
 .voice-sheet .sheet-head h2 { font-size: 22px; font-weight: 700; text-align: left; padding-left: 4px; }
 .vc-scroll {
   min-height: 0;
@@ -1587,7 +1588,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-msg:not(.waiting) .vc-body > * { animation: fade 0.35s ease both; }
 /* 小猪头像，最新那条的会轻轻晃 */
 .vc-pig { flex: none; width: 44px; }
-.vc-pig img { display: block; width: 100%; height: auto; transform-origin: 50% 85%; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14)); }
+.vc-pig img { display: block; width: 100%; height: auto; transform-origin: 50% 85%; }
 .vc-msg:last-child .vc-pig img { animation: vc-wiggle 2.4s ease-in-out infinite; }
 @keyframes vc-wiggle { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
 .vc-pig.hop { animation: vc-hop 0.62s var(--ease); }
@@ -1613,10 +1614,11 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .voice-sheet[data-input="voice"] .vc-compose {
   position: absolute;
   left: 0; right: 0;
+  height: 50px; /* 和底下那排一样高：沉下去时正好被它挡住，不从面板底边漏出来 */
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.2s ease, visibility 0s 0.2s;
+  transition: opacity 0.12s ease, visibility 0s 0.12s; 
 }
 .vc-compose-bg, .vc-compose-bg i { border-radius: 25px; }
 .vc-compose-bg i { background: var(--card); box-shadow: none; }
@@ -1662,14 +1664,16 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   background: var(--fill);
   font-size: 25px;
   touch-action: manipulation;
-  transition: transform 0.35s var(--spring), opacity 0.2s;
+  transition: transform 0.35s var(--ease), opacity 0.2s;
 }
 .vc-round:active { transform: scale(0.88); transition-duration: 0.1s; }
 .vc-round:disabled { opacity: 0.4; }
 /* 图标互换：旧的缩小淡出，新的弹出来 */
 #vcModeBtn { display: grid; place-items: center; }
 #vcModeBtn.hidden { display: none; }
-#vcModeBtn .icon { grid-area: 1 / 1; transition: opacity 0.18s ease, transform 0.35s var(--spring); }
+#vcModeBtn .icon { grid-area: 1 / 1; transition: opacity 0.18s ease, transform 0.2s ease; }
+.voice-sheet:not([data-input="voice"]) .vc-to-voice,
+.voice-sheet[data-input="voice"] .vc-to-text { animation: vc-icon-in 0.36s both; }
 .voice-sheet:not([data-input="voice"]) .vc-to-text,
 .voice-sheet[data-input="voice"] .vc-to-voice { opacity: 0; transform: scale(0.4); }
 /* 「发送」和「按住 说话」叠在同一格 */
@@ -1677,7 +1681,7 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vc-mid > * { grid-area: 1 / 1; display: flex; transition: opacity 0.22s ease 0.07s, visibility 0s; }
 .voice-sheet:not([data-input="voice"]) .vc-face-voice,
 .voice-sheet[data-input="voice"] .vc-face-text { opacity: 0; visibility: hidden; transition: opacity 0.12s ease, visibility 0s 0.12s; } /* 旧的先走，两行字不叠着 */
-.vc-send { flex: 1; width: auto; min-width: 0; transition: transform 0.2s var(--spring), opacity 0.2s; }
+.vc-send { flex: 1; width: auto; min-width: 0; transition: transform 0.2s var(--ease), opacity 0.2s; }
 .vc-send:disabled { opacity: 0.4; }
 .vc-hold {
   flex: 1;
@@ -1744,8 +1748,12 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
   white-space: nowrap;
   transform-origin: 50% 110%;
 }
-.vt.on .vt-bubble { transition-timing-function: ease, var(--spring); }
-.vt:not(.on) .vt-bubble { transform: scale(0.7); }
+.vt.on .vt-bubble { animation: vt-pop 0.38s; }
+.vt:not(.on) .vt-bubble { transform: scale(0.9); }
+/* 回弹拆成两段写，不用冲出 0～1 的贝塞尔曲线：那种曲线在旧一点的 Safari 上没法交给合成线程，会掉帧 */
+@keyframes vt-pop { 0% { scale: 0.7; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 58% { scale: 1.04; animation-timing-function: cubic-bezier(.4, 0, .3, 1); } 100% { scale: 1; } }
+@keyframes vc-icon-in { 0% { scale: 0.4; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 58% { scale: 1.1; animation-timing-function: cubic-bezier(.4, 0, .3, 1); } 100% { scale: 1; } }
+@keyframes vc-sheet-up { 0% { transform: translateY(105%); animation-timing-function: cubic-bezier(.25, .7, .4, 1); } 64% { transform: translateY(-1.6%); animation-timing-function: cubic-bezier(.4, 0, .3, 1); } 100% { transform: none; } }
 .vt-bubble > * { grid-area: 1 / 1; position: relative; }
 .vt-skin { position: absolute !important; inset: 0; border-radius: 20px; background: var(--green); }
 .vt-skin::after {
@@ -1771,10 +1779,13 @@ body:not([data-tab="fridge"]) #fridgeAddOpenBtn { display: none; }
 .vt.note .vt-skin::after { display: none; }
 .vt.note .vt-bubble { transform: scale(0.94); }
 
+.vc-hz { position: fixed; left: 0; top: 0; width: 1px; height: 1px; pointer-events: none; will-change: transform; }
+
 /* 会滑的几层先单独成层，点下去就能动，不用临时准备 */
 .voice-sheet, .vc-moves, .vc-dock-moves, .vc-dock-bg i, .vc-log { will-change: transform; }
 /* 面板盖着的玻璃按钮先藏起来（等面板滑上来盖住再藏）：它们的模糊会跟着面板每帧重算 */
 @media (max-width: 699px) {
+  #voiceSheet:not(.closing) .voice-sheet { animation: vc-sheet-up 0.5s; }
   body.pig-open :is(.tabbar, .voice-fab) { visibility: hidden; transition: visibility 0s 0.5s; }
 }
 

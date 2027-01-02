@@ -2586,7 +2586,19 @@
   let chatBatching = false;
   function endChatGlide() {
     chatGlide = null;
-    vcSheet().classList.remove('gliding');
+    vcSheet().classList.remove('gliding', 'tucked', 'clipped');
+  }
+  // iPhone 的 Safari 平时按 60 帧放网页动画，只有画面上有东西动得够快（每秒 480 点以上）才升到 120 帧
+  // （WebKit 的 RemoteAnimationVisibility）。淡变和滑到末尾那段都不够快，会掉回 60。
+  // 所以动画期间让一个看不见的小点跟着快跑，整段就都是 120 帧。放完就停，不多耗电。
+  let hzUntil = 0, hzAnim = null;
+  function smooth120(ms) {
+    const now = performance.now();
+    if (now + ms <= hzUntil || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    hzUntil = now + ms;
+    if (hzAnim) hzAnim.cancel();
+    hzAnim = $('#vcHz').animate({ transform: ['translateX(0)', 'translateX(240px)'] },
+      { duration: 240, iterations: Math.ceil(ms / 240), direction: 'alternate' });
   }
   // 停掉正在滑的，返回它停在哪，下一次从那里接着滑。
   function stopChatGlide() {
@@ -2644,9 +2656,14 @@
     sheet.querySelectorAll('.vc-dock-moves').forEach(n => slide(n, from.dock));
     slide($('#vc_log'), from.rows);
     if (!anims.length) return;
+    smooth120(glide.duration);
     // 对话框变矮时（键盘弹出来），滑的这段时间先让它往输入区底下多伸一截，不然中间会空出一块。
-    sheet.style.setProperty('--tuck', Math.max(0, Math.ceil(from.edge - from.top)) + 'px');
+    // 伸得比输入区还长才裁底边：裁成圆角每帧都要多画一遍，能不裁就不裁。
+    const tuck = Math.max(0, Math.ceil(from.edge - from.top));
+    if (tuck) sheet.style.setProperty('--tuck', tuck + 'px');
     sheet.classList.add('gliding');
+    sheet.classList.toggle('tucked', tuck > 0);
+    sheet.classList.toggle('clipped', tuck > dock.offsetHeight);
     const g = { from, anims };
     chatGlide = g;
     anims[0].onfinish = () => { if (chatGlide === g) endChatGlide(); };
@@ -3038,6 +3055,7 @@
     applyVoiceMode();
     setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
+    smooth120(520);
     document.body.classList.add('pig-open');
     fitVoiceText(false);
     scrollChat({ instant: true });
@@ -3069,6 +3087,7 @@
     if (voice.state === 'listening') cancelVoiceListening();
     $('#vc_text').blur(); // 键盘和面板一起下去
     overlay.classList.add('closing');
+    smooth120(320);
     document.body.classList.remove('pig-open');
     voice.closing = setTimeout(() => {
       voice.closing = null;
@@ -3132,6 +3151,7 @@
   function setTalkCancel(on) {
     if (talk.cancel === on) return;
     talk.cancel = on;
+    smooth120(420);
     $('#vcTalk').classList.toggle('cancel', on);
     talkCaption();
   }
@@ -3155,6 +3175,7 @@
     talkCaption();
     layer.classList.remove('cancel', 'note');
     layer.classList.add('on');
+    smooth120(420);
     cancelAnimationFrame(talk.raf);
     talk.raf = requestAnimationFrame(drawWave);
   }
@@ -3167,7 +3188,10 @@
     clearTimeout(talk.flash);
     cancelAnimationFrame(talk.raf);
     talk.pointer = null;
-    $('#vcTalk').classList.remove('on');
+    const layer = $('#vcTalk');
+    if (!layer.classList.contains('on')) return;
+    layer.classList.remove('on');
+    smooth120(420);
   }
   // 松手之后闪一句话（说话时间太短），自己消失。
   function flashTalk(text) {
