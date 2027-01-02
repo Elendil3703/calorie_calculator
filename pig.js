@@ -81,6 +81,8 @@
   let turn = 0; // 按顺序轮换：0, 1, 0, 1, …
 
   function round() {
+    // 小猪面板开着时先不出来：它在玻璃按钮底下动，模糊要跟着每帧重算，会拖慢面板的动画
+    if (document.body.classList.contains('pig-open')) { setTimeout(round, 1500); return; }
     const el = sprites[turn];
     turn = (turn + 1) % sprites.length;
     const img = el.querySelector('img[data-src]');

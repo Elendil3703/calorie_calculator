@@ -2606,11 +2606,10 @@
     const sheet = vcSheet();
     const dock = $('#voiceSheet .vc-dock');
     const compose = $('#voiceSheet .vc-compose');
-    const bar = $('#vc_bar'); // 语音模式下没有输入框，按底下那排量
     const box = () => {
       const h = sheet.offsetHeight;
       const edge = dock.offsetTop - h; // 从面板底边往上量
-      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + (compose.offsetHeight ? compose : bar).offsetTop };
+      return { top: sheet.offsetTop, bottom: sheet.offsetTop + h, h, edge, dock: edge + compose.offsetTop };
     };
     const at = stopChatGlide();
     const b0 = box();
@@ -2657,6 +2656,8 @@
   // Safari 常常等键盘动画放完了才告诉网页键盘多高（WebKit 265578），等它再抬就慢半拍。
   // 所以点输入框的那一下就按上次的键盘高度先抬，和键盘一起上去；等 Safari 报了准数再对齐。收起时同理。
   const KB_KEY = 'calorie_calc_kb_h';
+  // 切换键盘 / 语音时用：面板按键盘的高度先抬 / 先放。没有 visualViewport 的浏览器上什么都不做。
+  const voiceKb = { raise() {}, drop() {} };
   function setupVoiceKeyboard() {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -2717,6 +2718,8 @@
       settle();
     };
     const onFocus = () => { if (isOpen() && !kb) { const h = guess(); if (h) expect(h); } };
+    voiceKb.raise = onFocus;
+    voiceKb.drop = () => { if (kb) expect(0); };
     vv.addEventListener('resize', onViewport);
     vv.addEventListener('scroll', onViewport);
     input.addEventListener('focus', onFocus);
@@ -2806,7 +2809,8 @@
   }
   // ---- 键盘 / 语音切换 ----
   const inVoiceMode = () => vcSheet().dataset.input === 'voice';
-  // 按「能不能用语音」和「上次用的哪种」摆好输入区。弹层开着时带动画。then：摆好后紧接着做的事，并进同一次动画。
+  // 按「能不能用语音」和「上次用的哪种」摆好输入区。弹层开着时带动画。
+  // then：紧接着做的事（弹 / 收键盘），和切换并进同一次滑动：分成两次会互相打断，看着一顿。
   function applyVoiceMode(then) {
     const ready = voiceReady();
     const on = ready && localStorage.getItem(VOICE_MODE_KEY) === 'voice';
@@ -2815,31 +2819,46 @@
     if (on === inVoiceMode()) return;
     const change = () => {
       vcSheet().dataset.input = on ? 'voice' : 'text';
-      btn.querySelector('use').setAttribute('href', on ? '#i-keyboard' : '#i-voice');
       btn.setAttribute('aria-label', on ? '切换到键盘' : '切换到语音');
-      if (!on) fitVoiceText(true);
       if (then) then();
     };
     if ($('#voiceSheet').classList.contains('hidden')) change();
-    else scrollChat({ toEnd: true, glide: on ? CHAT_GLIDE : KB_GLIDE, change });
+    else scrollChat({ toEnd: true, glide: KB_GLIDE, change });
   }
   function toggleVoiceMode() {
     if (voice.state === 'listening') return;
     const toVoice = !inVoiceMode();
     localStorage.setItem(VOICE_MODE_KEY, toVoice ? 'voice' : 'text');
     const input = $('#vc_text');
-    if (toVoice) { input.blur(); applyVoiceMode(); primeMic(); }
-    // 切回键盘就直接能打字，和微信一样。
-    else applyVoiceMode(() => input.focus({ preventScroll: true }));
+    if (toVoice) {
+      applyVoiceMode(() => { voiceKb.drop(); input.blur(); });
+      clearTimeout(voice.primeTimer);
+      voice.primeTimer = setTimeout(primeMic, 1000); // 开麦克风会卡住手机一下，等动画和键盘都停了再说
+    } else {
+      // 切回键盘就直接能打字，和微信一样。先把面板抬起来再聚焦，Safari 就不用自己推页面。
+      applyVoiceMode(() => { voiceKb.raise(); input.focus({ preventScroll: true }); });
+    }
   }
-  // 还没给过麦克风权限时，切到语音的这一下就先问，免得第一次按住说话时弹出来打断。
+  // 手指一抬就切，不等浏览器再补一个 click；按住滑开了不算。电脑上还是走 click。
+  function onQuickTap(btn, fn) {
+    btn.addEventListener('touchend', (e) => {
+      if (btn.disabled || e.touches.length) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      const r = btn.getBoundingClientRect();
+      if (t.clientX > r.left - 12 && t.clientX < r.right + 12 && t.clientY > r.top - 12 && t.clientY < r.bottom + 12) fn();
+    });
+    btn.addEventListener('click', fn);
+  }
+  // 还没给过麦克风权限时，切到语音后先问一声，免得第一次按住说话时弹出来打断。
   async function primeMic() {
-    if (voice.micOk) return;
+    const wanted = () => inVoiceMode() && voice.state === 'idle' && !$('#voiceSheet').classList.contains('hidden');
+    if (voice.micOk || !wanted()) return;
     try {
       const p = await navigator.permissions.query({ name: 'microphone' });
       if (p.state !== 'prompt') return;
     } catch (_) {}
-    if (voice.state === 'listening') return; // 已经按住在说了，那边会问
+    if (!wanted()) return; // 已经按住在说了，那边会问
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach(t => t.stop());
@@ -2986,14 +3005,21 @@
     setVoiceText('');
     setVoiceState('idle');
   }
-  // 放掉麦克风。录到的东西不要了。
+  // 停止录音。真正关麦克风等松手的动画走完再做，免得卡住动画；马上又要录的话先关干净。
+  let freeMic = null;
   function stopVoiceRec() {
+    if (freeMic) freeMic();
     const rec = voice.rec;
     voice.rec = null;
     clearInterval(voice.tick);
     if (!rec) return;
-    if (rec.ctx && rec.ctx.state !== 'closed') rec.ctx.close().catch(() => {});
-    if (rec.stream) rec.stream.getTracks().forEach(t => t.stop());
+    const timer = setTimeout(() => freeMic && freeMic(), 350);
+    freeMic = () => {
+      freeMic = null;
+      clearTimeout(timer);
+      if (rec.stream) rec.stream.getTracks().forEach(t => t.stop());
+      if (rec.ctx && rec.ctx.state !== 'closed') rec.ctx.close().catch(() => {});
+    };
   }
   function openVoice() {
     if (!requireSession()) return;
@@ -3012,6 +3038,7 @@
     applyVoiceMode();
     setVoiceHint(voiceIdleHint());
     openSheet('#voiceSheet');
+    document.body.classList.add('pig-open');
     fitVoiceText(false);
     scrollChat({ instant: true });
     checkVoiceReady();
@@ -3042,6 +3069,7 @@
     if (voice.state === 'listening') cancelVoiceListening();
     $('#vc_text').blur(); // 键盘和面板一起下去
     overlay.classList.add('closing');
+    document.body.classList.remove('pig-open');
     voice.closing = setTimeout(() => {
       voice.closing = null;
       overlay.classList.remove('closing');
@@ -3095,8 +3123,8 @@
   // ---- 按住说话 ----
   // 和微信一样：按住开始录，松手发送；手指滑到上面的「取消」再松手就不要了，滑回来还能接着发。
   // pointer：按着的那根手指（键盘按住空格时是 'key'），null = 没按。cancel：手指现在在取消区。
-  const talk = { pointer: null, cancel: false, arcTop: 0, levels: [], bars: [], flash: 0 };
-  const TALK_BARS = 27;
+  const talk = { pointer: null, cancel: false, arcTop: 0, levels: [], shown: [], raf: 0, flash: 0 };
+  const WAVE = { bars: 27, width: 2.5, gap: 3, height: 34 };
   function talkCaption() {
     const rec = voice.rec;
     $('#vcTalk .vt-cap').textContent = talk.cancel ? '松手 取消' : rec && rec.samples ? '松手 发送' : '正在打开麦克风…';
@@ -3110,9 +3138,6 @@
   function showTalk() {
     clearTimeout(talk.flash);
     const layer = $('#vcTalk');
-    if (!talk.bars.length) {
-      for (let i = 0; i < TALK_BARS; i++) talk.bars.push($('#vcTalk .vt-bars').appendChild(el('i')));
-    }
     // 手机上弧形铺满屏幕底部；宽屏上面板在中间，就和面板对齐。弧形的顶比按钮高一点，滑出去就是取消。
     const sheet = vcSheet().getBoundingClientRect();
     const wide = window.innerWidth >= 700;
@@ -3125,31 +3150,54 @@
     layer.style.setProperty('--arc', box.bottom - talk.arcTop + 'px');
     talk.cancel = false;
     talk.levels = [];
-    layer.classList.remove('cancel', 'note', 'hidden');
-    $('#vcTalk .vt-text').textContent = '';
-    drawTalkBars();
+    talk.shown = [];
+    setTalkText('');
     talkCaption();
+    layer.classList.remove('cancel', 'note');
+    layer.classList.add('on');
+    cancelAnimationFrame(talk.raf);
+    talk.raf = requestAnimationFrame(drawWave);
   }
+  function setTalkText(text) {
+    $('#vcTalk .vt-text').textContent = text;
+    $('#vcTalk').classList.toggle('has-text', !!text);
+  }
+  // 淡出时保持松手那一刻的样子，下次按下再复原。
   function hideTalk() {
     clearTimeout(talk.flash);
+    cancelAnimationFrame(talk.raf);
     talk.pointer = null;
-    $('#vcTalk').classList.add('hidden');
+    $('#vcTalk').classList.remove('on');
   }
   // 松手之后闪一句话（说话时间太短），自己消失。
   function flashTalk(text) {
     const layer = $('#vcTalk');
-    layer.classList.remove('cancel', 'hidden');
-    layer.classList.add('note');
-    $('#vcTalk .vt-text').textContent = text;
+    layer.classList.remove('cancel');
+    layer.classList.add('note', 'on');
+    setTalkText(text);
     talk.flash = setTimeout(hideTalk, 1000);
   }
-  // 音柱跟着声音大小动，最新的在中间，往两边散开。
-  function drawTalkBars() {
-    const mid = (TALK_BARS - 1) / 2;
-    talk.bars.forEach((b, i) => {
-      const v = talk.levels[Math.abs(i - mid)] || 0;
-      b.style.transform = `scaleY(${Math.max(0.16, Math.min(1, Math.sqrt(v) * 2)).toFixed(3)})`;
-    });
+  // 声波跟着声音大小动，最新的在中间，往两边散开。画在一张小画布上，每帧只重画这一块。
+  function drawWave() {
+    const cv = $('#vcTalk .vt-wave');
+    const { bars, width, gap, height } = WAVE;
+    const w = bars * (width + gap) - gap;
+    const k = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * k)) {
+      cv.width = Math.round(w * k); cv.height = Math.round(height * k);
+      cv.style.width = w + 'px'; cv.style.height = height + 'px';
+    }
+    const g = cv.getContext('2d');
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.clearRect(0, 0, w, height);
+    g.fillStyle = '#fff';
+    const mid = (bars - 1) / 2;
+    for (let d = 0; d <= mid; d++) {
+      const want = Math.max(0.16, Math.min(1, Math.sqrt(talk.levels[d] || 0) * 2));
+      const v = talk.shown[d] = (talk.shown[d] || 0.16) + (want - (talk.shown[d] || 0.16)) * 0.3;
+      for (const i of d ? [mid - d, mid + d] : [mid]) g.fillRect(i * (width + gap), (1 - v) * height / 2, width, v * height);
+    }
+    talk.raf = requestAnimationFrame(drawWave);
   }
   function startHold(pointer) {
     if (voice.state !== 'idle') return;
@@ -3208,6 +3256,9 @@
     const rec = { stream: null, ctx: null, chunks: [], samples: 0, peak: 0, downAt: Date.now(), t0: 0 };
     voice.rec = rec;
     setVoiceState('listening');
+    // 开麦克风会占住手机一会儿：先让浮层画出来，按下去马上有反应。
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+    if (voice.rec !== rec) return;
     try {
       rec.ctx = new AudioContext();
       // 录音模块和麦克风一起准备，按下去到真正开始录能快一点。
@@ -3236,9 +3287,8 @@
         level = Math.max(level, Math.sqrt(sum / e.data.length));
         if (++n % 3) return; // 大约每 60 毫秒动一下
         talk.levels.unshift(level);
-        talk.levels.length = Math.min(talk.levels.length, TALK_BARS);
+        talk.levels.length = Math.min(talk.levels.length, WAVE.bars);
         level = 0;
-        drawTalkBars();
       };
       rec.ctx.createMediaStreamSource(stream).connect(node);
       // 被来电之类打断：把已经录到的拿去转。
@@ -3256,7 +3306,7 @@
     voice.tick = setInterval(() => {
       const left = Math.ceil(VOICE_MAX_SECONDS - (Date.now() - rec.t0) / 1000);
       if (left <= 0) { endHold(); return; }
-      if (left <= 10) $('#vcTalk .vt-text').textContent = `还可以说 ${left} 秒`;
+      if (left <= 10) setTalkText(`还可以说 ${left} 秒`);
     }, 250);
   }
   // 松手：停下录音，接着转文字。
@@ -3296,12 +3346,12 @@
     let text = '', err = null;
     try { text = await requestTranscript(form); } catch (e) { err = e; }
     if (seq !== voice.seq) return;
-    row.remove();
     setVoiceState('idle');
     setVoiceHint(voiceIdleHint());
-    if (err) { pigNotice(err.message || String(err), () => transcribeAndSend(wav)); return; }
-    if (!text.replace(/[。.！!？?，,\s]/g, '')) { pigNotice('没听清，再说一次？'); return; }
-    sendToPig(text, true);
+    const fail = (msg, retry) => scrollChat({ change: () => { row.remove(); pigNotice(msg, retry); } });
+    if (err) fail(err.message || String(err), () => transcribeAndSend(wav));
+    else if (!text.replace(/[。.！!？?，,\s]/g, '')) fail('没听清，再说一次？');
+    else sendToPig(text, true, row); // 字直接填进正在等的那个气泡，不拆了重来
   }
   async function requestTranscript(form) {
     const data = await invokeVoiceFn('transcribe', form, '语音转文字失败');
@@ -3589,7 +3639,8 @@
     row.querySelector('.vc-pig').classList.add('hop');
   }
   // 把这句话和选好的图一起发出去。keepDraft：输入框里打了一半的字留着（发语音时）。
-  function sendToPig(text, keepDraft) {
+  // row：已经在对话里等着的那条（语音转字时先占的位置）。
+  function sendToPig(text, keepDraft, row) {
     if (voice.state === 'thinking') return;
     text = String(text || '').trim().slice(0, 300);
     const images = voice.images.map(i => i.dataUrl);
@@ -3602,7 +3653,7 @@
     // 我的话、清空输入框、小猪的小点一起出来，只滑一次；分开滑会互相打断。
     scrollChat({ change: () => {
       dropVoicePlan();
-      fillMsg(addMsg('me'), pics, text);
+      fillMsg(row || addMsg('me'), pics, text);
       voice.images = [];
       renderVoiceThumbs();
       if (!keepDraft) setVoiceText('');
@@ -3972,7 +4023,7 @@
     $('#voiceSheet').addEventListener('click', (e) => {
       if (e.target === $('#voiceSheet') && downOn === e.target) closeVoice();
     });
-    $('#vcModeBtn').addEventListener('click', toggleVoiceMode);
+    onQuickTap($('#vcModeBtn'), toggleVoiceMode);
     $('#vcSendPicsBtn').addEventListener('click', () => sendToPig('', true));
     setupHoldToTalk();
     const submitVoiceText = () => sendToPig($('#vc_text').value);
